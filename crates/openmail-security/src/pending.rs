@@ -31,6 +31,9 @@ use crate::clock::Clock;
 pub const DEFAULT_TOKEN_TTL: Duration = MAX_APPROVAL_TTL;
 /// How long an ungranted request waits for a human before it disappears.
 const PENDING_REQUEST_TTL_SECS: u64 = 3_600;
+/// Hard cap on live (unexpired, undecided) requests so a misbehaving client cannot
+/// fill the queue unboundedly. Identical re-requests still reuse an existing id.
+pub const MAX_PENDING_LIVE: usize = 256;
 /// Bytes of randomness in a short id: 32 bits is plenty for a human-typed
 /// confirmation within a queue that expires in an hour; it is not a secret.
 const PENDING_ID_BYTES: usize = 4;
@@ -256,12 +259,31 @@ impl<C: Clock + Clone> PendingApprovals<C> {
         if let Some(id) = existing {
             return PendingId::parse(&id);
         }
+        // Drop expired live rows first so the cap tracks only actionable requests.
+        tx.execute(
+            "DELETE FROM pending_approvals WHERE status = 'pending' AND expires_at <= ?1",
+            params![now_i],
+        )
+        .map_err(db)?;
         // Expired twin would violate the live-binding unique index; it can never be granted.
         tx.execute(
             "DELETE FROM pending_approvals WHERE principal = ?1 AND binding = ?2 AND status = 'pending'",
             params![principal, &binding[..]],
         )
         .map_err(db)?;
+        let live: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pending_approvals WHERE status = 'pending' AND expires_at > ?1",
+                params![now_i],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if live as usize >= MAX_PENDING_LIVE {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                "too many pending approval requests; grant or deny some first",
+            ));
+        }
 
         let recipients = intent.recipients().join("\n");
         let attachments: Vec<u8> = intent

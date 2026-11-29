@@ -10,8 +10,8 @@ use openmail_core::ErrorCode;
 use openmail_core::ids::AccountId;
 use openmail_core::model::Address;
 use openmail_security::{
-    ApprovalVerifier, Clock, HumanConfirmation, PendingApprovals, PendingId, PendingStatus,
-    SqliteApprovalStore,
+    ApprovalVerifier, Clock, HumanConfirmation, MAX_PENDING_LIVE, PendingApprovals, PendingId,
+    PendingStatus, SqliteApprovalStore,
 };
 use openmail_smtp::{ApprovalConsumer, ApprovalProof, SendRequest, SendRequestDescriptor};
 
@@ -115,6 +115,28 @@ fn obtain(
     token: Option<&str>,
 ) -> openmail_core::Result<ApprovalProof> {
     ApprovalProof::obtain(ver, principal, &account(), req, token)
+}
+
+#[test]
+fn pending_queue_is_capped() {
+    let env = Env::new();
+    let pending = env.pending();
+    for i in 0..MAX_PENDING_LIVE {
+        let req = request(&format!("subj-{i}"), &format!("u{i}@example.org"));
+        pending
+            .request("agent", &account(), &descriptor(&req))
+            .unwrap();
+    }
+    let overflow = request("one-too-many", "overflow@example.org");
+    let err = pending
+        .request("agent", &account(), &descriptor(&overflow))
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::LimitExceeded);
+    // Identical re-request of an existing live item still succeeds (idempotent).
+    let first = request("subj-0", "u0@example.org");
+    pending
+        .request("agent", &account(), &descriptor(&first))
+        .unwrap();
 }
 
 #[test]
