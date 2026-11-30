@@ -4,8 +4,8 @@
 //! Message text is never consulted as permission.
 use std::sync::Mutex;
 
-use openmail_core::config::AccountConfig;
 use openmail_attach::estimate_encoded_size;
+use openmail_core::config::AccountConfig;
 use openmail_core::ids::{MessageRef, reply_threading};
 use openmail_core::model::{Address, AttachmentMeta, Message};
 use openmail_core::{Error, ErrorCode};
@@ -222,10 +222,9 @@ fn select_forwarded(
     if let Some(wanted) = indices {
         let mut out = Vec::new();
         for i in wanted {
-            let m = metas
-                .iter()
-                .find(|m| m.index == *i)
-                .ok_or_else(|| ToolError::invalid(format!("attachment index {i} does not exist")))?;
+            let m = metas.iter().find(|m| m.index == *i).ok_or_else(|| {
+                ToolError::invalid(format!("attachment index {i} does not exist"))
+            })?;
             if embedded(m) {
                 return Err(ToolError::invalid(format!(
                     "attachment {i} is an inline image of the HTML body and cannot be forwarded on its own"
@@ -569,11 +568,15 @@ impl<B: FullBackend> OpenMailServer<B> {
         } else {
             raw
         };
-        match self.run(cfg, self.backend.append_sent(&cfg.id, raw.clone())).await {
+        match self
+            .run(cfg, self.backend.append_sent(&cfg.id, raw.clone()))
+            .await
+        {
             Ok(()) => SentCopy::Saved,
             Err(e) => {
                 tracing::warn!(account = %cfg.id, code = ?e.code, "Sent-folder copy failed");
-                self.observer.incr_account(Counter::SentCopyFailures, cfg.id.as_str());
+                self.observer
+                    .incr_account(Counter::SentCopyFailures, cfg.id.as_str());
                 match outgoing.queue_sent_copy(&cfg.id, key, &raw) {
                     Ok(()) => SentCopy::RetryQueued,
                     Err(qe) => {
@@ -632,7 +635,9 @@ impl SentCopy {
 
 /// First header with this (lower-case) name from a raw message's header block.
 fn header_value(raw: &[u8], name: &str) -> Option<String> {
-    let head = raw.split(|b| *b == b'\n').take_while(|l| !l.is_empty() && *l != b"\r");
+    let head = raw
+        .split(|b| *b == b'\n')
+        .take_while(|l| !l.is_empty() && *l != b"\r");
     for line in head {
         let text = String::from_utf8_lossy(line);
         if let Some((k, v)) = text.split_once(':')

@@ -458,9 +458,15 @@ async fn send_data(
     raw: &[u8],
 ) -> std::result::Result<(), DeliveryError> {
     let verdict = |e: lettre::transport::smtp::Error| {
-        let too_large = e.status().is_some_and(|c| is_size_rejection(&c.to_string()));
+        let too_large = e
+            .status()
+            .is_some_and(|c| is_size_rejection(&c.to_string()));
         let err = coded(
-            if too_large { ErrorCode::MessageTooLarge } else { ErrorCode::ConnectionFailed },
+            if too_large {
+                ErrorCode::MessageTooLarge
+            } else {
+                ErrorCode::ConnectionFailed
+            },
             format!(
                 "server refused message{}",
                 e.status()

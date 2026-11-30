@@ -103,7 +103,9 @@ fn args_for(tool: &str, account: &str) -> Value {
         "mail_create_attachment_upload" | "mail_list_uploaded_attachments" => {
             json!({ "account": account })
         }
-        "mail_finalize_attachment_upload" => json!({ "account": account, "upload_id": "upl_00000000" }),
+        "mail_finalize_attachment_upload" => {
+            json!({ "account": account, "upload_id": "upl_00000000" })
+        }
         "mail_get_attachment_status" | "mail_delete_uploaded_attachment" => {
             json!({ "account": account, "attachment_id": "att_00000000" })
         }

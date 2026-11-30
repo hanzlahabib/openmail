@@ -71,7 +71,11 @@ pub struct LimitsOut {
 }
 
 impl LimitsOut {
-    pub fn new(l: &AttachmentLimits, http_upload_available: bool, antivirus_configured: bool) -> Self {
+    pub fn new(
+        l: &AttachmentLimits,
+        http_upload_available: bool,
+        antivirus_configured: bool,
+    ) -> Self {
         Self {
             max_attachment_bytes: l.max_attachment_bytes,
             max_attachments_per_message: l.max_attachments_per_message,

@@ -25,7 +25,10 @@ fn id() -> AccountId {
 }
 
 fn addr(e: &str) -> Address {
-    Address { name: None, email: e.into() }
+    Address {
+        name: None,
+        email: e.into(),
+    }
 }
 
 struct Env {
@@ -46,26 +49,48 @@ fn backend(env: &Env) -> ImapBackend {
     c.permissions.send = true;
     c.folders.drafts = Some("Drafts".into());
     c.folders.sent = Some("Sent".into());
-    ImapBackend::with_extra_roots(vec![c], Limits::default(), secrets(&[("PW", PW)]), std::slice::from_ref(&env.proxy.cert)).unwrap()
+    ImapBackend::with_extra_roots(
+        vec![c],
+        Limits::default(),
+        secrets(&[("PW", PW)]),
+        std::slice::from_ref(&env.proxy.cert),
+    )
+    .unwrap()
 }
 
 fn blob(seed: u32, len: usize) -> Vec<u8> {
-    (0..len as u32).map(|i| (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 9) as u8).collect()
+    (0..len as u32)
+        .map(|i| (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 9) as u8)
+        .collect()
 }
 
 fn part(name: &str, ctype: &str, data: &[u8]) -> DraftAttachment {
-    DraftAttachment { filename: name.into(), content_type: ctype.into(), data: data.to_vec(), content_id: None }
+    DraftAttachment {
+        filename: name.into(),
+        content_type: ctype.into(),
+        data: data.to_vec(),
+        content_id: None,
+    }
 }
 
 async fn raw_of(env: &Env, folder: &str, uid: u32) -> Vec<u8> {
     let mut s = env.gm.admin("alice", PW).await;
     s.select(folder).await.unwrap();
-    let f: Vec<_> = s.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.unwrap().try_collect().await.unwrap();
+    let f: Vec<_> = s
+        .uid_fetch(uid.to_string(), "BODY.PEEK[]")
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
     f[0].body().expect("body").to_vec()
 }
 
 /// Reads every attachment of `r` back through the backend and returns (meta, bytes).
-async fn read_back(b: &ImapBackend, r: &openmail_core::ids::MessageRef) -> Vec<(AttachmentMeta, Vec<u8>)> {
+async fn read_back(
+    b: &ImapBackend,
+    r: &openmail_core::ids::MessageRef,
+) -> Vec<(AttachmentMeta, Vec<u8>)> {
     let m = b.get_message(r, 0).await.unwrap();
     let mut out = vec![];
     for meta in m.attachments {
@@ -96,8 +121,15 @@ async fn draft_attachments_survive_a_real_imap_roundtrip_byte_for_byte() {
         attachments: vec![
             part("Insertion Order.pdf", "application/pdf", &pdf),
             part("data.csv", "text/csv", &csv),
-            part("Rechnung_Müller_数据 (final).pdf", "application/pdf", &unicode),
-            DraftAttachment { content_id: Some("logo@openmail".into()), ..part("logo.png", "image/png", &png) },
+            part(
+                "Rechnung_Müller_数据 (final).pdf",
+                "application/pdf",
+                &unicode,
+            ),
+            DraftAttachment {
+                content_id: Some("logo@openmail".into()),
+                ..part("logo.png", "image/png", &png)
+            },
         ],
         ..DraftInput::default()
     };
@@ -106,20 +138,47 @@ async fn draft_attachments_survive_a_real_imap_roundtrip_byte_for_byte() {
     // What the server stored is a standards-shaped message an independent parser understands.
     let raw = raw_of(&env, "Drafts", r1.uid).await;
     let parsed = MessageParser::default().parse(&raw).unwrap();
-    assert_eq!(parsed.root_part().content_type().unwrap().subtype(), Some("mixed"));
+    assert_eq!(
+        parsed.root_part().content_type().unwrap().subtype(),
+        Some("mixed")
+    );
     assert_eq!(parsed.attachments().count(), 4);
 
     // And OpenMail's own read path (BODYSTRUCTURE → section fetch → decode) returns identical bytes.
     let back = read_back(&b, &r1).await;
     assert_eq!(back.len(), 4);
-    let by_name = |n: &str| back.iter().find(|(m, _)| m.filename.as_deref() == Some(n)).unwrap_or_else(|| panic!("missing {n}: {:?}", back.iter().map(|(m, _)| &m.filename).collect::<Vec<_>>()));
+    let by_name = |n: &str| {
+        back.iter()
+            .find(|(m, _)| m.filename.as_deref() == Some(n))
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {n}: {:?}",
+                    back.iter().map(|(m, _)| &m.filename).collect::<Vec<_>>()
+                )
+            })
+    };
     assert!(by_name("Insertion Order.pdf").1 == pdf, "pdf bytes differ");
-    assert!(by_name("data.csv").1 == csv, "csv: {:?} vs {:?}", String::from_utf8_lossy(&by_name("data.csv").1), String::from_utf8_lossy(&csv));
-    assert!(by_name("Rechnung_Müller_数据 (final).pdf").1 == unicode, "unicode-named file differs");
+    assert!(
+        by_name("data.csv").1 == csv,
+        "csv: {:?} vs {:?}",
+        String::from_utf8_lossy(&by_name("data.csv").1),
+        String::from_utf8_lossy(&csv)
+    );
+    assert!(
+        by_name("Rechnung_Müller_数据 (final).pdf").1 == unicode,
+        "unicode-named file differs"
+    );
     let logo = by_name("logo.png");
     assert!(logo.1 == png);
-    assert!(logo.0.inline && logo.0.content_id.as_deref() == Some("logo@openmail"), "{:?}", logo.0);
-    assert_eq!(by_name("Insertion Order.pdf").0.content_type, "application/pdf");
+    assert!(
+        logo.0.inline && logo.0.content_id.as_deref() == Some("logo@openmail"),
+        "{:?}",
+        logo.0
+    );
+    assert_eq!(
+        by_name("Insertion Order.pdf").0.content_type,
+        "application/pdf"
+    );
 
     // Replace the file set: the new draft has exactly the new files; the old reference is gone.
     let only_csv = DraftInput {
@@ -134,10 +193,24 @@ async fn draft_attachments_survive_a_real_imap_roundtrip_byte_for_byte() {
     let back2 = read_back(&b, &r2).await;
     assert_eq!(back2.len(), 1);
     assert!(back2[0].1 == csv);
-    assert!(b.get_message(&r1, 0).await.is_err(), "replaced draft is gone");
+    assert!(
+        b.get_message(&r1, 0).await.is_err(),
+        "replaced draft is gone"
+    );
 
     // Remove all attachments: a plain text draft remains.
-    let r3 = b.update_draft(&r2, DraftInput { to: vec![addr("pm@acme.example")], subject: "v3".into(), text: Some("v3".into()), ..DraftInput::default() }).await.unwrap();
+    let r3 = b
+        .update_draft(
+            &r2,
+            DraftInput {
+                to: vec![addr("pm@acme.example")],
+                subject: "v3".into(),
+                text: Some("v3".into()),
+                ..DraftInput::default()
+            },
+        )
+        .await
+        .unwrap();
     assert!(read_back(&b, &r3).await.is_empty());
     // Exactly one draft remains in the folder throughout.
     assert_eq!(admin.select("Drafts").await.unwrap().exists, 1);
@@ -160,17 +233,34 @@ async fn a_draft_made_by_another_client_keeps_its_files_when_read_back_for_prese
             subject: "From another client".into(),
             text: Some("hello".into()),
             html: None,
-            attachments: vec![Attachment::new("Contrat – signé.pdf", "application/pdf", pdf.clone())],
+            attachments: vec![Attachment::new(
+                "Contrat – signé.pdf",
+                "application/pdf",
+                pdf.clone(),
+            )],
             in_reply_to: None,
             references: vec![],
         },
         "<foreign@example.com>",
     )
     .unwrap();
-    admin.append("Drafts", Some("(\\Draft)"), None, msg.raw).await.unwrap();
+    admin
+        .append("Drafts", Some("(\\Draft)"), None, msg.raw)
+        .await
+        .unwrap();
     let b = backend(&env);
     let a = id();
-    let listed = b.list_messages(&a, "Drafts", PageRequest { cursor: None, limit: 10 }).await.unwrap();
+    let listed = b
+        .list_messages(
+            &a,
+            "Drafts",
+            PageRequest {
+                cursor: None,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
     let r = listed.items[0].reference.clone();
     let back = read_back(&b, &r).await;
     assert_eq!(back.len(), 1);
@@ -196,7 +286,11 @@ async fn sent_copy_is_the_message_that_was_submitted_with_working_attachments() 
             subject: "Report".into(),
             text: Some("report attached".into()),
             html: None,
-            attachments: vec![Attachment::new("Report.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx.clone())],
+            attachments: vec![Attachment::new(
+                "Report.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                xlsx.clone(),
+            )],
             in_reply_to: Some("<orig@example.org>".into()),
             references: vec!["<orig@example.org>".into()],
         },
@@ -205,10 +299,19 @@ async fn sent_copy_is_the_message_that_was_submitted_with_working_attachments() 
     .unwrap();
     b.append_sent(&a, built.raw.clone()).await.unwrap();
     let stored = raw_of(&env, "Sent", 1).await;
-    assert!(stored == built.raw, "the Sent copy must be byte-identical to what was submitted");
+    assert!(
+        stored == built.raw,
+        "the Sent copy must be byte-identical to what was submitted"
+    );
     let m = MessageParser::default().parse(&stored).unwrap();
-    assert_eq!(m.attachments().next().unwrap().attachment_name(), Some("Report.xlsx"));
+    assert_eq!(
+        m.attachments().next().unwrap().attachment_name(),
+        Some("Report.xlsx")
+    );
     assert!(m.attachments().next().unwrap().decoded().as_ref() == xlsx.as_slice());
-    assert!(!String::from_utf8_lossy(&stored).contains("hidden@acme.example"), "Bcc stays out of the Sent copy's headers");
+    assert!(
+        !String::from_utf8_lossy(&stored).contains("hidden@acme.example"),
+        "Bcc stays out of the Sent copy's headers"
+    );
     assert!(String::from_utf8_lossy(&stored).contains("In-Reply-To: <orig@example.org>"));
 }

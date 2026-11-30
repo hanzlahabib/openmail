@@ -250,7 +250,11 @@ impl MailBackend for FakeBackend {
                 cc: vec![],
                 in_reply_to: None,
                 references: vec![],
-                body: MessageBody { text: None, html_sanitized: None, truncated: false },
+                body: MessageBody {
+                    text: None,
+                    html_sanitized: None,
+                    truncated: false,
+                },
                 attachments: vec![],
             });
         }
@@ -391,7 +395,10 @@ impl SentFolder for FakeBackend {
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
-            return Err(Error::new(ErrorCode::ConnectionFailed, "sent folder unavailable"));
+            return Err(Error::new(
+                ErrorCode::ConnectionFailed,
+                "sent folder unavailable",
+            ));
         }
         if self.fail_append_sent {
             return Err(Error::new(ErrorCode::ConnectionFailed, "append failed"));

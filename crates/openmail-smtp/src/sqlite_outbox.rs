@@ -112,8 +112,11 @@ impl SqliteOutbox {
     pub fn queue_sent_copy(&self, account: &AccountId, key: &str, raw: &[u8]) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
         // The queue holds whole messages: drop entries nobody finished within two weeks.
-        conn.execute("DELETE FROM sent_copy_queue WHERE created_unix < ?1", params![now().0 - SENT_COPY_TTL_SECS])
-            .map_err(internal)?;
+        conn.execute(
+            "DELETE FROM sent_copy_queue WHERE created_unix < ?1",
+            params![now().0 - SENT_COPY_TTL_SECS],
+        )
+        .map_err(internal)?;
         conn.execute(
             "INSERT INTO sent_copy_queue (account, idempotency_key, raw, created_unix) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (account, idempotency_key) DO UPDATE SET attempts = attempts + 1",

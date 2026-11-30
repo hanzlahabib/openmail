@@ -80,8 +80,12 @@ enum Body {
 }
 
 fn attachment_part(a: &Attachment) -> Result<SinglePart> {
-    let ct = ContentType::parse(&a.content_type)
-        .map_err(|_| invalid(format!("invalid content type for attachment '{}'", a.filename)))?;
+    let ct = ContentType::parse(&a.content_type).map_err(|_| {
+        invalid(format!(
+            "invalid content type for attachment '{}'",
+            a.filename
+        ))
+    })?;
     // Always base64: lettre would send ASCII text such as CSV as `7bit`, and 7bit/8bit text may be
     // re-wrapped or lose its trailing newline in transit or when an IMAP server serves the part,
     // so the recipient's file would not hash like the original.
@@ -274,7 +278,11 @@ mod tests {
     #[test]
     fn attachments_produce_mixed() {
         let mut r = base();
-        r.attachments.push(Attachment::new("r.pdf", "application/pdf", b"%PDF-1".to_vec()));
+        r.attachments.push(Attachment::new(
+            "r.pdf",
+            "application/pdf",
+            b"%PDF-1".to_vec(),
+        ));
         let t = text(&build_message(&r, "<a@b.c>").unwrap());
         assert!(t.contains("multipart/mixed") && t.contains("multipart/alternative"));
         assert!(t.contains("application/pdf") && t.contains("r.pdf"));

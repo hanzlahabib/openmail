@@ -420,10 +420,18 @@ fn pending_request_records_a_reviewable_attachment_manifest() {
     let env = Env::new();
     let pending = env.pending();
     let mut req = request("Insertion order", "pm@example.org");
-    req.attachments.push(openmail_smtp::Attachment::new("IO – Müller.pdf", "application/pdf", b"%PDF-1.7 order".to_vec()));
+    req.attachments.push(openmail_smtp::Attachment::new(
+        "IO – Müller.pdf",
+        "application/pdf",
+        b"%PDF-1.7 order".to_vec(),
+    ));
     req.html = Some(r#"<img src="cid:logo@x">"#.into());
-    req.attachments.push(openmail_smtp::Attachment::new("logo.png", "image/png", vec![1, 2, 3]).inline("logo@x"));
-    let id = pending.request("agent", &account(), &descriptor(&req)).unwrap();
+    req.attachments.push(
+        openmail_smtp::Attachment::new("logo.png", "image/png", vec![1, 2, 3]).inline("logo@x"),
+    );
+    let id = pending
+        .request("agent", &account(), &descriptor(&req))
+        .unwrap();
     let item = pending.get(&id).unwrap().unwrap();
     assert_eq!(item.attachments.len(), 2);
     assert_eq!(item.attachments[0].filename, "IO – Müller.pdf");
@@ -442,29 +450,54 @@ fn approval_does_not_authorize_a_changed_attachment() {
     let pending = env.pending();
     let ver = env.verifier();
     let mut approved = request("Contract", "pm@example.org");
-    approved.attachments.push(openmail_smtp::Attachment::new("contract.pdf", "application/pdf", b"%PDF original".to_vec()));
-    let id = pending.request("agent", &account(), &descriptor(&approved)).unwrap();
+    approved.attachments.push(openmail_smtp::Attachment::new(
+        "contract.pdf",
+        "application/pdf",
+        b"%PDF original".to_vec(),
+    ));
+    let id = pending
+        .request("agent", &account(), &descriptor(&approved))
+        .unwrap();
     let token = pending.grant(&id, &confirm(&id)).unwrap();
 
     // Same message, but the file bytes changed after approval.
     let mut swapped = approved.clone();
     swapped.attachments[0].data = b"%PDF swapped!".to_vec();
-    assert!(obtain(&ver, "agent", &swapped, Some(token.as_str())).is_err(), "swapped bytes");
+    assert!(
+        obtain(&ver, "agent", &swapped, Some(token.as_str())).is_err(),
+        "swapped bytes"
+    );
     // Renamed file.
     let mut renamed = approved.clone();
     renamed.attachments[0].filename = "other.pdf".into();
-    assert!(obtain(&ver, "agent", &renamed, Some(token.as_str())).is_err(), "renamed");
+    assert!(
+        obtain(&ver, "agent", &renamed, Some(token.as_str())).is_err(),
+        "renamed"
+    );
     // An extra attachment.
     let mut extra = approved.clone();
-    extra.attachments.push(openmail_smtp::Attachment::new("x.txt", "text/plain", b"x".to_vec()));
-    assert!(obtain(&ver, "agent", &extra, Some(token.as_str())).is_err(), "added file");
+    extra.attachments.push(openmail_smtp::Attachment::new(
+        "x.txt",
+        "text/plain",
+        b"x".to_vec(),
+    ));
+    assert!(
+        obtain(&ver, "agent", &extra, Some(token.as_str())).is_err(),
+        "added file"
+    );
     // A removed attachment.
     let mut removed = approved.clone();
     removed.attachments.clear();
-    assert!(obtain(&ver, "agent", &removed, Some(token.as_str())).is_err(), "removed file");
+    assert!(
+        obtain(&ver, "agent", &removed, Some(token.as_str())).is_err(),
+        "removed file"
+    );
     // The failed attempts must not have burned the approval: the exact message still works, once.
     assert!(obtain(&ver, "agent", &approved, Some(token.as_str())).is_ok());
-    assert!(obtain(&ver, "agent", &approved, Some(token.as_str())).is_err(), "single use");
+    assert!(
+        obtain(&ver, "agent", &approved, Some(token.as_str())).is_err(),
+        "single use"
+    );
 }
 
 #[test]
@@ -486,7 +519,16 @@ fn database_created_before_manifests_is_migrated_in_place() {
     }
     let pending = env.pending();
     let mut req = request("after migration", "a@example.org");
-    req.attachments.push(openmail_smtp::Attachment::new("a.txt", "text/plain", b"a".to_vec()));
-    let id = pending.request("agent", &account(), &descriptor(&req)).unwrap();
-    assert_eq!(pending.get(&id).unwrap().unwrap().attachments[0].filename, "a.txt");
+    req.attachments.push(openmail_smtp::Attachment::new(
+        "a.txt",
+        "text/plain",
+        b"a".to_vec(),
+    ));
+    let id = pending
+        .request("agent", &account(), &descriptor(&req))
+        .unwrap();
+    assert_eq!(
+        pending.get(&id).unwrap().unwrap().attachments[0].filename,
+        "a.txt"
+    );
 }

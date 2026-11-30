@@ -57,8 +57,18 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
-        Self { filename: filename.into(), content_type: content_type.into(), data, content_id: None, scan_note: None }
+    pub fn new(
+        filename: impl Into<String>,
+        content_type: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Self {
+        Self {
+            filename: filename.into(),
+            content_type: content_type.into(),
+            data,
+            content_id: None,
+            scan_note: None,
+        }
     }
 
     #[must_use]
@@ -213,12 +223,17 @@ impl SendRequest {
             if let Some(cid) = a.content_id.as_deref() {
                 let well_formed = !cid.is_empty()
                     && cid.len() <= MAX_CONTENT_ID_LEN
-                    && cid.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b));
+                    && cid
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b));
                 if !well_formed || seen_cids.contains(&cid) {
                     return Err(invalid("inline content_id is invalid or duplicated"));
                 }
                 // An unreferenced inline part would show up as a stray attachment in some clients.
-                let referenced = self.html.as_deref().is_some_and(|h| h.contains(&format!("cid:{cid}")));
+                let referenced = self
+                    .html
+                    .as_deref()
+                    .is_some_and(|h| h.contains(&format!("cid:{cid}")));
                 if !referenced {
                     return Err(invalid(format!(
                         "inline attachment '{}' is not referenced as cid:{cid} in the html body",
@@ -392,7 +407,11 @@ mod tests {
             .collect();
         assert_eq!(r.validate(&l).unwrap_err().code(), ErrorCode::LimitExceeded);
         let mut r = sample();
-        r.attachments.push(Attachment::new("a.bin", "application/octet-stream", vec![0; 11]));
+        r.attachments.push(Attachment::new(
+            "a.bin",
+            "application/octet-stream",
+            vec![0; 11],
+        ));
         let tight = SmtpLimits {
             max_attachment_bytes: 10,
             ..SmtpLimits::default()

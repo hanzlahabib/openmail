@@ -464,7 +464,8 @@ fn encode_manifest(items: &[openmail_smtp::AttachmentSummary]) -> String {
 }
 
 fn decode_manifest(raw: Option<&str>) -> Vec<PendingAttachment> {
-    let Some(serde_json::Value::Array(list)) = raw.and_then(|r| serde_json::from_str(r).ok()) else {
+    let Some(serde_json::Value::Array(list)) = raw.and_then(|r| serde_json::from_str(r).ok())
+    else {
         return Vec::new();
     };
     list.iter()

@@ -82,7 +82,10 @@ mod tests {
 
     #[test]
     fn keeps_unicode_names() {
-        assert_eq!(sanitize_filename("Rechnung_Müller_数据.pdf"), "Rechnung_Müller_数据.pdf");
+        assert_eq!(
+            sanitize_filename("Rechnung_Müller_数据.pdf"),
+            "Rechnung_Müller_数据.pdf"
+        );
     }
 
     #[test]

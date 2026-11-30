@@ -14,7 +14,7 @@ pub use policy::{ContentPolicy, Rule};
 pub use registry::{Record, State, Upload, UploadState};
 pub use scan::{ClamAvConfig, ClamTarget, Scanner};
 pub use service::{
-    AttachmentRef, AttachmentService, ClaimedUpload, GcReport, IngestRequest, Resolved, ScreenReport,
-    Source, UploadTicket, Verdict, rfc3339, safe_content_type,
+    AttachmentRef, AttachmentService, ClaimedUpload, GcReport, IngestRequest, Resolved,
+    ScreenReport, Source, UploadTicket, Verdict, rfc3339, safe_content_type,
 };
 pub use store::{BlobStore, LocalStore};

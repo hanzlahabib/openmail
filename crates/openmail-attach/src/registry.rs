@@ -161,7 +161,10 @@ pub struct Registry {
 }
 
 fn db(e: impl std::fmt::Display) -> Error {
-    Error::new(ErrorCode::Internal, format!("attachment registry error: {e}"))
+    Error::new(
+        ErrorCode::Internal,
+        format!("attachment registry error: {e}"),
+    )
 }
 
 fn record_from(r: &Row<'_>) -> rusqlite::Result<Record> {
@@ -219,10 +222,14 @@ impl Registry {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(db)?;
         }
         conn.busy_timeout(BUSY_TIMEOUT).map_err(db)?;
-        conn.pragma_update(None, "journal_mode", "WAL").map_err(db)?;
-        conn.pragma_update(None, "synchronous", "FULL").map_err(db)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(db)?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(db)?;
         conn.execute_batch(SCHEMA).map_err(db)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -267,7 +274,11 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Result<Option<Record>> {
         self.lock()
-            .query_row("SELECT * FROM attachments WHERE id=?1", params![id], record_from)
+            .query_row(
+                "SELECT * FROM attachments WHERE id=?1",
+                params![id],
+                record_from,
+            )
             .optional()
             .map_err(db)
     }
@@ -309,11 +320,19 @@ impl Registry {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(db)?;
         let loc: Option<String> = tx
-            .query_row(&format!("SELECT locator FROM attachments WHERE id=?1 AND state IN {LIVE}"), params![id], |r| r.get(0))
+            .query_row(
+                &format!("SELECT locator FROM attachments WHERE id=?1 AND state IN {LIVE}"),
+                params![id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(db)?;
         if loc.is_some() {
-            tx.execute("UPDATE attachments SET state='DELETED', locator='' WHERE id=?1", params![id]).map_err(db)?;
+            tx.execute(
+                "UPDATE attachments SET state='DELETED', locator='' WHERE id=?1",
+                params![id],
+            )
+            .map_err(db)?;
         }
         tx.commit().map_err(db)?;
         Ok(loc)
@@ -324,7 +343,9 @@ impl Registry {
         let mut st = conn
             .prepare(&format!("SELECT * FROM attachments WHERE account=?1 AND state IN {LIVE} AND expires_unix>?2 ORDER BY created_unix DESC LIMIT 200"))
             .map_err(db)?;
-        let rows = st.query_map(params![account, now], record_from).map_err(db)?;
+        let rows = st
+            .query_map(params![account, now], record_from)
+            .map_err(db)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db)
     }
 
@@ -336,7 +357,10 @@ impl Registry {
             let mut st = tx
                 .prepare(&format!("SELECT locator FROM attachments WHERE state IN {LIVE} AND expires_unix<=?1 AND locator<>''"))
                 .map_err(db)?;
-            st.query_map(params![now], |r| r.get(0)).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)?
+            st.query_map(params![now], |r| r.get(0))
+                .map_err(db)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(db)?
         };
         tx.execute(&format!("UPDATE attachments SET state='EXPIRED', locator='' WHERE state IN {LIVE} AND expires_unix<=?1"), params![now]).map_err(db)?;
         tx.execute("UPDATE uploads SET state='EXPIRED' WHERE state IN ('PENDING_UPLOAD','UPLOADING') AND expires_unix<=?1", params![now]).map_err(db)?;
@@ -348,7 +372,10 @@ impl Registry {
     pub fn purge_tombstones(&self, before_unix: i64) -> Result<usize> {
         let conn = self.lock();
         let a = conn
-            .execute("DELETE FROM attachments WHERE state IN ('EXPIRED','DELETED') AND expires_unix<?1", params![before_unix])
+            .execute(
+                "DELETE FROM attachments WHERE state IN ('EXPIRED','DELETED') AND expires_unix<?1",
+                params![before_unix],
+            )
             .map_err(db)?;
         let u = conn
             .execute("DELETE FROM uploads WHERE state IN ('COMPLETE','FAILED','EXPIRED') AND expires_unix<?1", params![before_unix])
@@ -359,8 +386,13 @@ impl Registry {
     /// All blob locators still referenced; used to find orphaned files.
     pub fn live_locators(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self.lock();
-        let mut st = conn.prepare("SELECT locator FROM attachments WHERE locator<>''").map_err(db)?;
-        st.query_map([], |r| r.get(0)).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)
+        let mut st = conn
+            .prepare("SELECT locator FROM attachments WHERE locator<>''")
+            .map_err(db)?;
+        st.query_map([], |r| r.get(0))
+            .map_err(db)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db)
     }
 
     pub fn usage(&self, account: &str) -> Result<(u64, u64)> {
@@ -377,7 +409,13 @@ impl Registry {
 
     // ---- upload sessions -------------------------------------------------------------------
 
-    pub fn create_upload(&self, u: &Upload, token_sha256: &str, now: i64, max_open: usize) -> Result<()> {
+    pub fn create_upload(
+        &self,
+        u: &Upload,
+        token_sha256: &str,
+        now: i64,
+        max_open: usize,
+    ) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(db)?;
         let open: i64 = tx
@@ -388,7 +426,10 @@ impl Registry {
             )
             .map_err(db)?;
         if usize::try_from(open).unwrap_or(usize::MAX) >= max_open {
-            return Err(Error::new(ErrorCode::RateLimited, "too many unfinished uploads for this account; finish or wait for them to expire"));
+            return Err(Error::new(
+                ErrorCode::RateLimited,
+                "too many unfinished uploads for this account; finish or wait for them to expire",
+            ));
         }
         tx.execute(
             "INSERT INTO uploads (id,token_sha256,account,created_by,filename,content_type,max_bytes,expected_sha256,purpose,state,created_unix,expires_unix)
@@ -406,14 +447,25 @@ impl Registry {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(db)?;
         let found: Option<Upload> = tx
-            .query_row("SELECT * FROM uploads WHERE token_sha256=?1", params![token_sha256], upload_from)
+            .query_row(
+                "SELECT * FROM uploads WHERE token_sha256=?1",
+                params![token_sha256],
+                upload_from,
+            )
             .optional()
             .map_err(db)?;
         let Some(mut u) = found else {
-            return Err(Error::new(ErrorCode::AttachmentNotFound, "unknown or expired upload link"));
+            return Err(Error::new(
+                ErrorCode::AttachmentNotFound,
+                "unknown or expired upload link",
+            ));
         };
         let lease: Option<i64> = tx
-            .query_row("SELECT lease_unix FROM uploads WHERE id=?1", params![u.id], |r| r.get(0))
+            .query_row(
+                "SELECT lease_unix FROM uploads WHERE id=?1",
+                params![u.id],
+                |r| r.get(0),
+            )
             .map_err(db)?;
         let claimable = match u.state {
             UploadState::Pending => true,
@@ -421,7 +473,10 @@ impl Registry {
             _ => false,
         };
         if u.expires_unix <= now || !claimable {
-            return Err(Error::new(ErrorCode::AttachmentNotFound, "unknown or expired upload link"));
+            return Err(Error::new(
+                ErrorCode::AttachmentNotFound,
+                "unknown or expired upload link",
+            ));
         }
         // One live stream per account: a holder of several links cannot occupy the server-wide
         // receiver slots and starve other accounts.
@@ -433,7 +488,10 @@ impl Registry {
             )
             .map_err(db)?;
         if busy > 0 {
-            return Err(Error::new(ErrorCode::RateLimited, "another upload for this account is in progress; retry shortly"));
+            return Err(Error::new(
+                ErrorCode::RateLimited,
+                "another upload for this account is in progress; retry shortly",
+            ));
         }
         tx.execute(
             "UPDATE uploads SET state='UPLOADING', lease_unix=?2 WHERE id=?1",
@@ -456,7 +514,11 @@ impl Registry {
 
     /// `retryable`: the same link may be used again (network cut). Otherwise the session is dead.
     pub fn release_upload(&self, id: &str, retryable: bool, detail: &str) -> Result<()> {
-        let state = if retryable { "PENDING_UPLOAD" } else { "FAILED" };
+        let state = if retryable {
+            "PENDING_UPLOAD"
+        } else {
+            "FAILED"
+        };
         self.lock()
             .execute("UPDATE uploads SET state=?2, lease_unix=NULL, detail=?3 WHERE id=?1 AND state='UPLOADING'", params![id, state, detail])
             .map_err(db)?;
@@ -465,7 +527,11 @@ impl Registry {
 
     pub fn get_upload(&self, id: &str) -> Result<Option<Upload>> {
         self.lock()
-            .query_row("SELECT * FROM uploads WHERE id=?1", params![id], upload_from)
+            .query_row(
+                "SELECT * FROM uploads WHERE id=?1",
+                params![id],
+                upload_from,
+            )
             .optional()
             .map_err(db)
     }

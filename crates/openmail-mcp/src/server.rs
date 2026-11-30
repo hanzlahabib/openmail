@@ -205,7 +205,11 @@ impl<B: FullBackend> OpenMailServer<B> {
     /// route (for example `https://mail.example.com`); without it the upload-link tool answers
     /// `UNSUPPORTED` and clients use base64 or the operator CLI instead.
     #[must_use]
-    pub fn with_attachments(mut self, service: Arc<AttachmentService>, upload_base_url: Option<String>) -> Self {
+    pub fn with_attachments(
+        mut self,
+        service: Arc<AttachmentService>,
+        upload_base_url: Option<String>,
+    ) -> Self {
         self.attachments = Some(service);
         self.upload_base_url = upload_base_url.map(|u| u.trim_end_matches('/').to_owned());
         self

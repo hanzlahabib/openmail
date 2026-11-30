@@ -48,9 +48,9 @@ impl<B: FullBackend> OpenMailServer<B> {
     /// Largest attachment this server reads out of a mailbox when composing: the configured
     /// per-file cap when attachments are enabled, else the legacy read-tool cap.
     pub(crate) fn attachment_read_cap(&self) -> usize {
-        self.attachments
-            .as_ref()
-            .map_or(MAX_ATTACHMENT_BYTES, |s| s.limits().max_attachment_bytes.max(MAX_ATTACHMENT_BYTES))
+        self.attachments.as_ref().map_or(MAX_ATTACHMENT_BYTES, |s| {
+            s.limits().max_attachment_bytes.max(MAX_ATTACHMENT_BYTES)
+        })
     }
 
     /// Turns client-supplied references into verified bytes for `account`.
@@ -82,7 +82,9 @@ impl<B: FullBackend> OpenMailServer<B> {
         if let Some(service) = &self.attachments {
             let limits = service.limits();
             let declared: u64 = metas.iter().map(|m| u64::from(m.size)).sum();
-            if metas.len() > limits.max_attachments_per_message || declared > limits.max_total_raw_bytes as u64 {
+            if metas.len() > limits.max_attachments_per_message
+                || declared > limits.max_total_raw_bytes as u64
+            {
                 return Err(Error::new(
                     ErrorCode::AttachmentTooLarge,
                     format!(
@@ -100,7 +102,9 @@ impl<B: FullBackend> OpenMailServer<B> {
                 .run(cfg, self.backend.get_attachment(r, meta.index, cap))
                 .await?;
             if a.bytes.len() > cap {
-                return Err(Error::new(ErrorCode::AttachmentTooLarge, "attachment too large").into());
+                return Err(
+                    Error::new(ErrorCode::AttachmentTooLarge, "attachment too large").into(),
+                );
             }
             total += a.bytes.len();
             let name = sanitize_filename(a.meta.filename.as_deref().unwrap_or_default());

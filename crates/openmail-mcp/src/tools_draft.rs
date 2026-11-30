@@ -130,7 +130,8 @@ impl<B: FullBackend> OpenMailServer<B> {
             &[Action::Draft]
         };
         let cfg = self.authorized_all(&p, &id, actions)?;
-        let attachments = to_draft_attachments(self.resolve_refs(&id, input.attachments.unwrap_or_default())?);
+        let attachments =
+            to_draft_attachments(self.resolve_refs(&id, input.attachments.unwrap_or_default())?);
         let draft = build_draft(
             &id,
             DraftFields {
@@ -268,7 +269,9 @@ impl<B: FullBackend> OpenMailServer<B> {
             ));
         }
         let subject = reply_subject(&source.summary.subject.0);
-        let attachments = to_draft_attachments(self.resolve_refs(&r.account, input.attachments.unwrap_or_default())?);
+        let attachments = to_draft_attachments(
+            self.resolve_refs(&r.account, input.attachments.unwrap_or_default())?,
+        );
         let draft = DraftInput {
             to: to.clone(),
             cc: Vec::new(),
@@ -330,7 +333,9 @@ impl<B: FullBackend> OpenMailServer<B> {
         if msg.attachments.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(draft_from_parts(self.load_message_parts(cfg, r, &msg.attachments).await?))
+        Ok(draft_from_parts(
+            self.load_message_parts(cfg, r, &msg.attachments).await?,
+        ))
     }
 
     /// Draft tools must not become a general-purpose message mutator: the reference has to point

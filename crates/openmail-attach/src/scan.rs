@@ -102,7 +102,8 @@ async fn instream(target: &ClamTarget, bytes: &[u8]) -> std::io::Result<Vec<u8>>
     conn.write_all(b"zINSTREAM\0").await?;
     for chunk in bytes.chunks(CHUNK) {
         // chunk <= 64 KiB, so the length always fits a u32.
-        conn.write_all(&u32::try_from(chunk.len()).unwrap_or(0).to_be_bytes()).await?;
+        conn.write_all(&u32::try_from(chunk.len()).unwrap_or(0).to_be_bytes())
+            .await?;
         conn.write_all(chunk).await?;
     }
     conn.write_all(&0u32.to_be_bytes()).await?;
@@ -121,7 +122,10 @@ fn parse_reply(raw: &[u8]) -> AvOutcome {
         let sig = body.trim().trim_start_matches("stream:").trim();
         AvOutcome::Infected(sig.chars().take(120).collect())
     } else {
-        AvOutcome::Unavailable(format!("clamd said: {}", text.chars().take(120).collect::<String>()))
+        AvOutcome::Unavailable(format!(
+            "clamd said: {}",
+            text.chars().take(120).collect::<String>()
+        ))
     }
 }
 
@@ -154,13 +158,12 @@ mod tests {
                     s.read_exact(&mut chunk).await.unwrap();
                     body.extend(chunk);
                 }
-                let reply: &[u8] = reply_override.unwrap_or(
-                    if body.windows(5).any(|w| w == b"EICAR") {
+                let reply: &[u8] =
+                    reply_override.unwrap_or(if body.windows(5).any(|w| w == b"EICAR") {
                         b"stream: Eicar-Test-Signature FOUND\0"
                     } else {
                         b"stream: OK\0"
-                    },
-                );
+                    });
                 let _ = s.write_all(reply).await;
             }
         });
@@ -196,11 +199,17 @@ mod tests {
     #[tokio::test]
     async fn error_reply_is_unavailable() {
         let addr = fake_clamd(Some(b"INSTREAM size limit exceeded. ERROR\0")).await;
-        assert!(matches!(scanner(addr, true).scan(b"x").await, AvOutcome::Unavailable(_)));
+        assert!(matches!(
+            scanner(addr, true).scan(b"x").await,
+            AvOutcome::Unavailable(_)
+        ));
     }
 
     #[tokio::test]
     async fn builtin_only_reports_not_configured() {
-        assert_eq!(Scanner::BuiltinOnly.scan(b"x").await, AvOutcome::NotConfigured);
+        assert_eq!(
+            Scanner::BuiltinOnly.scan(b"x").await,
+            AvOutcome::NotConfigured
+        );
     }
 }

@@ -49,13 +49,16 @@ pub struct Assessment {
 }
 
 const EXECUTABLE_EXT: &[&str] = &[
-    "exe", "dll", "com", "scr", "msi", "msp", "cpl", "pif", "app", "apk", "dmg", "elf", "so", "dylib",
+    "exe", "dll", "com", "scr", "msi", "msp", "cpl", "pif", "app", "apk", "dmg", "elf", "so",
+    "dylib",
 ];
 const SCRIPT_EXT: &[&str] = &[
-    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "jar", "lnk", "reg",
-    "sh", "bash", "zsh", "py", "pl", "rb", "php", "scf", "url", "inf", "iso", "img",
+    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "jar", "lnk",
+    "reg", "sh", "bash", "zsh", "py", "pl", "rb", "php", "scf", "url", "inf", "iso", "img",
 ];
-const MACRO_EXT: &[&str] = &["docm", "xlsm", "pptm", "dotm", "xltm", "potm", "xlam", "ppam", "ppsm"];
+const MACRO_EXT: &[&str] = &[
+    "docm", "xlsm", "pptm", "dotm", "xltm", "potm", "xlam", "ppam", "ppsm",
+];
 const OPC_EXT: &[&str] = &["docx", "xlsx", "pptx", "dotx", "xltx", "potx"];
 /// Extensions of formats that legitimately have no magic bytes.
 const TEXT_EXT: &[&str] = &[
@@ -70,7 +73,12 @@ const ZIP_MAX_UNCOMPRESSED: u64 = 1 << 30;
 const ZIP_MAX_RATIO: u64 = 200;
 const ZIP_MAX_ENTRIES: usize = 10_000;
 
-pub fn assess(filename: &str, declared_type: &str, bytes: &[u8], policy: &ContentPolicy) -> Assessment {
+pub fn assess(
+    filename: &str,
+    declared_type: &str,
+    bytes: &[u8],
+    policy: &ContentPolicy,
+) -> Assessment {
     let ext = extension(filename);
     let ext_str = ext.as_deref().unwrap_or("");
     let sniffed = infer::get(bytes);
@@ -104,11 +112,17 @@ pub fn assess(filename: &str, declared_type: &str, bytes: &[u8], policy: &Conten
     if let (Some(det), false) = (sniffed, ext_str.is_empty()) {
         let det_ext = det.extension();
         let compatible = det_ext == ext_str
-            || (det_ext == "zip" && (OPC_EXT.contains(&ext_str) || MACRO_EXT.contains(&ext_str) || ext_str == "zip" || ext_str == "jar"))
-            || (matches!(det_ext, "docx" | "xlsx" | "pptx") && (OPC_EXT.contains(&ext_str) || MACRO_EXT.contains(&ext_str)))
+            || (det_ext == "zip"
+                && (OPC_EXT.contains(&ext_str)
+                    || MACRO_EXT.contains(&ext_str)
+                    || ext_str == "zip"
+                    || ext_str == "jar"))
+            || (matches!(det_ext, "docx" | "xlsx" | "pptx")
+                && (OPC_EXT.contains(&ext_str) || MACRO_EXT.contains(&ext_str)))
             || (det_ext == "jpg" && ext_str == "jpeg")
             || (det_ext == "tif" && ext_str == "tiff")
-            || (det_ext == "doc" && matches!(ext_str, "xls" | "ppt" | "msg" | "dot" | "xlt" | "pot"))
+            || (det_ext == "doc"
+                && matches!(ext_str, "xls" | "ppt" | "msg" | "dot" | "xlt" | "pot"))
             || (det_ext == "xls" && matches!(ext_str, "doc" | "ppt" | "msg"))
             || (det_ext == "ppt" && matches!(ext_str, "doc" | "xls" | "msg"))
             || (det_ext == "gz" && ext_str == "tgz")
@@ -121,24 +135,44 @@ pub fn assess(filename: &str, declared_type: &str, bytes: &[u8], policy: &Conten
         }
     }
     if let (Some(mime), true) = (&detected_mime, !declared_type.is_empty()) {
-        let declared = declared_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let declared = declared_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if declared != *mime && declared != "application/octet-stream" {
             notes.push(format!("declared {declared}, detected {mime}"));
         }
     }
 
-    if sniffed.is_none() && !detected_script && !TEXT_EXT.contains(&ext_str) && !ext_str.is_empty()
-        && !ARCHIVE_EXT.contains(&ext_str) && !MACRO_EXT.contains(&ext_str)
-        && !bytes.is_empty() && policy.unknown_types == Rule::Block
+    if sniffed.is_none()
+        && !detected_script
+        && !TEXT_EXT.contains(&ext_str)
+        && !ext_str.is_empty()
+        && !ARCHIVE_EXT.contains(&ext_str)
+        && !MACRO_EXT.contains(&ext_str)
+        && !bytes.is_empty()
+        && policy.unknown_types == Rule::Block
     {
         blocked.push("unrecognised file type".to_owned());
     }
 
     inspect_by_kind(ext_str, bytes, policy, &mut blocked, &mut notes);
-    Assessment { detected_mime, blocked, notes }
+    Assessment {
+        detected_mime,
+        blocked,
+        notes,
+    }
 }
 
-fn inspect_by_kind(ext: &str, bytes: &[u8], policy: &ContentPolicy, blocked: &mut Vec<String>, notes: &mut Vec<String>) {
+fn inspect_by_kind(
+    ext: &str,
+    bytes: &[u8],
+    policy: &ContentPolicy,
+    blocked: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) {
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         match inspect_zip(bytes) {
             Ok(z) => {
@@ -146,7 +180,9 @@ fn inspect_by_kind(ext: &str, bytes: &[u8], policy: &ContentPolicy, blocked: &mu
                     blocked.push("password-protected archive".to_owned());
                 }
                 if z.bomb {
-                    blocked.push("archive declares an implausible expansion (possible zip bomb)".to_owned());
+                    blocked.push(
+                        "archive declares an implausible expansion (possible zip bomb)".to_owned(),
+                    );
                 }
                 if z.traversal {
                     blocked.push("archive contains path-traversal entry names".to_owned());
@@ -217,7 +253,10 @@ fn inspect_zip(b: &[u8]) -> Result<ZipFacts, &'static str> {
     let entries = usize::from(u16_at(b, eocd + 10).ok_or("truncated")?);
     let mut pos = u32_at(b, eocd + 16).ok_or("truncated")? as usize;
     if entries > ZIP_MAX_ENTRIES {
-        return Ok(ZipFacts { bomb: true, ..ZipFacts::default() });
+        return Ok(ZipFacts {
+            bomb: true,
+            ..ZipFacts::default()
+        });
     }
     let mut facts = ZipFacts::default();
     let mut total: u64 = 0;
@@ -303,19 +342,40 @@ mod tests {
 
     #[test]
     fn clean_pdf_and_text_pass() {
-        let a = assess("io.pdf", "application/pdf", b"%PDF-1.7\n1 0 obj<<>>endobj", &pol());
+        let a = assess(
+            "io.pdf",
+            "application/pdf",
+            b"%PDF-1.7\n1 0 obj<<>>endobj",
+            &pol(),
+        );
         assert!(a.blocked.is_empty(), "{a:?}");
         assert_eq!(a.detected_mime.as_deref(), Some("application/pdf"));
-        assert!(assess("a.csv", "text/csv", b"a,b\n1,2\n", &pol()).blocked.is_empty());
+        assert!(
+            assess("a.csv", "text/csv", b"a,b\n1,2\n", &pol())
+                .blocked
+                .is_empty()
+        );
     }
 
     #[test]
     fn executables_and_scripts_blocked_even_when_renamed() {
         assert!(!assess("x.exe", "", b"MZ\x90\0", &pol()).blocked.is_empty());
-        let spoof = assess("invoice.pdf", "application/pdf", b"MZ\x90\0\x03\0\0\0", &pol());
-        assert!(spoof.blocked.iter().any(|r| r.contains("disguised")), "{spoof:?}");
+        let spoof = assess(
+            "invoice.pdf",
+            "application/pdf",
+            b"MZ\x90\0\x03\0\0\0",
+            &pol(),
+        );
+        assert!(
+            spoof.blocked.iter().any(|r| r.contains("disguised")),
+            "{spoof:?}"
+        );
         assert!(!assess("run.sh", "", b"echo hi", &pol()).blocked.is_empty());
-        assert!(!assess("notes.txt", "", b"#!/bin/sh\nrm -rf /", &pol()).blocked.is_empty());
+        assert!(
+            !assess("notes.txt", "", b"#!/bin/sh\nrm -rf /", &pol())
+                .blocked
+                .is_empty()
+        );
     }
 
     #[test]
@@ -323,29 +383,62 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
         let a = assess("contract.pdf", "application/pdf", png, &pol());
         assert!(a.blocked.iter().any(|r| r.contains("looks like")), "{a:?}");
-        assert!(assess("pic.png", "image/png", png, &pol()).blocked.is_empty());
+        assert!(
+            assess("pic.png", "image/png", png, &pol())
+                .blocked
+                .is_empty()
+        );
     }
 
     #[test]
     fn pdf_with_javascript_blocked_unless_allowed() {
         let pdf = b"%PDF-1.4\n1 0 obj<</S/JavaScript /JS (app.alert(1))>>endobj";
         assert!(!assess("a.pdf", "", pdf, &pol()).blocked.is_empty());
-        let lax = ContentPolicy { suspicious_pdf: Rule::Allow, ..pol() };
+        let lax = ContentPolicy {
+            suspicious_pdf: Rule::Allow,
+            ..pol()
+        };
         assert!(assess("a.pdf", "", pdf, &lax).blocked.is_empty());
     }
 
     #[test]
     fn zip_inspection_finds_macros_encryption_and_traversal() {
-        let docx = zip_with(&[("[Content_Types].xml", b"<x/>", 0), ("word/document.xml", b"<d/>", 0)]);
+        let docx = zip_with(&[
+            ("[Content_Types].xml", b"<x/>", 0),
+            ("word/document.xml", b"<d/>", 0),
+        ]);
         assert!(assess("a.docx", "", &docx, &pol()).blocked.is_empty());
-        let macro_doc = zip_with(&[("[Content_Types].xml", b"<x/>", 0), ("word/vbaProject.bin", b"vba", 0)]);
-        assert!(assess("a.docx", "", &macro_doc, &pol()).blocked.iter().any(|r| r.contains("VBA")));
+        let macro_doc = zip_with(&[
+            ("[Content_Types].xml", b"<x/>", 0),
+            ("word/vbaProject.bin", b"vba", 0),
+        ]);
+        assert!(
+            assess("a.docx", "", &macro_doc, &pol())
+                .blocked
+                .iter()
+                .any(|r| r.contains("VBA"))
+        );
         let enc = zip_with(&[("secret.txt", b"x", 1)]);
-        assert!(assess("a.zip", "", &enc, &pol()).blocked.iter().any(|r| r.contains("password")));
+        assert!(
+            assess("a.zip", "", &enc, &pol())
+                .blocked
+                .iter()
+                .any(|r| r.contains("password"))
+        );
         let trav = zip_with(&[("../../etc/passwd", b"x", 0)]);
-        assert!(assess("a.zip", "", &trav, &pol()).blocked.iter().any(|r| r.contains("traversal")));
+        assert!(
+            assess("a.zip", "", &trav, &pol())
+                .blocked
+                .iter()
+                .any(|r| r.contains("traversal"))
+        );
         let exe_in = zip_with(&[("setup.exe", b"MZ", 0)]);
-        assert!(assess("a.zip", "", &exe_in, &pol()).blocked.iter().any(|r| r.contains("executable")));
+        assert!(
+            assess("a.zip", "", &exe_in, &pol())
+                .blocked
+                .iter()
+                .any(|r| r.contains("executable"))
+        );
     }
 
     #[test]
@@ -354,20 +447,33 @@ mod tests {
         // Rewrite the central-directory uncompressed size to 1 GiB-ish while compressed stays 1.
         let cd = z.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         z[cd + 24..cd + 28].copy_from_slice(&(500_000_000u32).to_le_bytes());
-        assert!(assess("a.zip", "", &z, &pol()).blocked.iter().any(|r| r.contains("bomb")));
+        assert!(
+            assess("a.zip", "", &z, &pol())
+                .blocked
+                .iter()
+                .any(|r| r.contains("bomb"))
+        );
     }
 
     #[test]
     fn empty_and_unknown() {
         assert!(!assess("a.txt", "", b"", &pol()).blocked.is_empty());
-        let strict = ContentPolicy { unknown_types: Rule::Block, ..pol() };
+        let strict = ContentPolicy {
+            unknown_types: Rule::Block,
+            ..pol()
+        };
         assert!(!assess("a.weird", "", b"zzzz", &strict).blocked.is_empty());
         assert!(assess("a.txt", "", b"zzzz", &strict).blocked.is_empty());
     }
 
     #[test]
     fn corrupt_zip_is_noted_not_fatal() {
-        let a = assess("a.zip", "", b"PK\x03\x04garbagegarbagegarbagegarbage", &pol());
+        let a = assess(
+            "a.zip",
+            "",
+            b"PK\x03\x04garbagegarbagegarbagegarbage",
+            &pol(),
+        );
         assert!(a.notes.iter().any(|n| n.contains("not inspected")), "{a:?}");
     }
 }

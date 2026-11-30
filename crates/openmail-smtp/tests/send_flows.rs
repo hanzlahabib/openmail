@@ -461,19 +461,36 @@ async fn attachment_arrives_intact_and_outcome_carries_the_exact_submitted_bytes
     let (_d, path) = db();
     let c = client(&path, &srv, "s3cret");
     let acct = account(srv.port, "implicit", 10);
-    let pdf: Vec<u8> = (0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let pdf: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
     let mut r = request("k-att");
-    r.attachments.push(openmail_smtp::Attachment::new("Insertion Order – Müller.pdf", "application/pdf", pdf.clone()));
+    r.attachments.push(openmail_smtp::Attachment::new(
+        "Insertion Order – Müller.pdf",
+        "application/pdf",
+        pdf.clone(),
+    ));
     let out = send(&c, &acct, r).await.unwrap();
-    let SendOutcome::Sent { raw, .. } = out else { panic!("expected Sent") };
+    let SendOutcome::Sent { raw, .. } = out else {
+        panic!("expected Sent")
+    };
     let msgs = srv.state.messages.lock().unwrap().clone();
     // The Sent copy must be what the server received (same Date, Message-ID, MIME boundary).
     let sent_text = String::from_utf8(raw.clone()).unwrap();
-    assert_eq!(msgs[0].data.replace("\r\n", "\n").trim_end(), sent_text.replace("\r\n", "\n").trim_end());
-    let parsed = mail_parser::MessageParser::default().parse(msgs[0].data.as_bytes()).unwrap();
+    assert_eq!(
+        msgs[0].data.replace("\r\n", "\n").trim_end(),
+        sent_text.replace("\r\n", "\n").trim_end()
+    );
+    let parsed = mail_parser::MessageParser::default()
+        .parse(msgs[0].data.as_bytes())
+        .unwrap();
     let att = parsed.attachments().next().expect("attachment");
     assert_eq!(att.attachment_name(), Some("Insertion Order – Müller.pdf"));
-    assert_eq!(att.decoded().as_ref(), pdf.as_slice(), "bytes must survive transfer encoding");
+    assert_eq!(
+        att.decoded().as_ref(),
+        pdf.as_slice(),
+        "bytes must survive transfer encoding"
+    );
 }
 
 #[tokio::test]
@@ -482,13 +499,24 @@ async fn oversized_encoded_message_is_rejected_before_any_outbox_record() {
     let (_d, path) = db();
     let options = SmtpOptions {
         extra_root_certs_pem: vec![srv.root_pem.clone()],
-        limits: openmail_smtp::SmtpLimits { max_encoded_bytes: 10_000, ..openmail_smtp::SmtpLimits::default() },
+        limits: openmail_smtp::SmtpLimits {
+            max_encoded_bytes: 10_000,
+            ..openmail_smtp::SmtpLimits::default()
+        },
         ..SmtpOptions::default()
     };
-    let c = SmtpClient::new(SqliteOutbox::open(&path).unwrap(), FixedSecret("s3cret"), options);
+    let c = SmtpClient::new(
+        SqliteOutbox::open(&path).unwrap(),
+        FixedSecret("s3cret"),
+        options,
+    );
     let acct = account(srv.port, "implicit", 10);
     let mut r = request("k-big");
-    r.attachments.push(openmail_smtp::Attachment::new("a.bin", "application/octet-stream", vec![7u8; 9_000]));
+    r.attachments.push(openmail_smtp::Attachment::new(
+        "a.bin",
+        "application/octet-stream",
+        vec![7u8; 9_000],
+    ));
     // 9 000 raw bytes pass the raw cap but expand past 10 000 once base64-encoded.
     let err = send(&c, &acct, r).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::MessageTooLarge);

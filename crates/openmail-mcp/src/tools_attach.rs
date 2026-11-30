@@ -63,7 +63,9 @@ impl<B: FullBackend> OpenMailServer<B> {
         let service = self.attach_service()?;
         let limit = service.limits().max_inline_upload_bytes;
         // Refuse before allocating: base64 is 4 chars per 3 bytes (plus padding).
-        if input.data_base64.len() > MAX_BASE64_CHARS || input.data_base64.len() > limit.div_ceil(3) * 4 {
+        if input.data_base64.len() > MAX_BASE64_CHARS
+            || input.data_base64.len() > limit.div_ceil(3) * 4
+        {
             return Err(Error::new(
                 ErrorCode::AttachmentTooLarge,
                 format!("base64 uploads are limited to {limit} bytes; use mail_create_attachment_upload for larger files"),
@@ -71,7 +73,9 @@ impl<B: FullBackend> OpenMailServer<B> {
             .into());
         }
         if input.data_base64.starts_with("data:") {
-            return Err(ToolError::invalid("send plain base64, without a data: URI prefix"));
+            return Err(ToolError::invalid(
+                "send plain base64, without a data: URI prefix",
+            ));
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(input.data_base64.trim())
@@ -201,7 +205,11 @@ impl<B: FullBackend> OpenMailServer<B> {
         let (count, bytes) = service.usage(id.as_str())?;
         Ok(Json(UploadedListOut {
             attachments: list.iter().map(AttachmentInfoOut::from).collect(),
-            limits: LimitsOut::new(service.limits(), self.upload_base_url.is_some(), service.scanner().is_configured()),
+            limits: LimitsOut::new(
+                service.limits(),
+                self.upload_base_url.is_some(),
+                service.scanner().is_configured(),
+            ),
             stored_count: count,
             stored_bytes: bytes,
         }))

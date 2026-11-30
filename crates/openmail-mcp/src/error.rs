@@ -76,13 +76,27 @@ fn fixed_message(code: ErrorCode) -> Option<&'static str> {
 /// What an agent should do next, for the failures it can actually act on.
 fn recovery_hint(code: ErrorCode) -> Option<&'static str> {
     Some(match code {
-        ErrorCode::AttachmentNotFound => "List valid ids with mail_list_uploaded_attachments, or upload the file again.",
-        ErrorCode::AttachmentExpired => "Upload the file again (mail_upload_attachment or mail_create_attachment_upload); the old id is gone.",
-        ErrorCode::AttachmentScanPending => "Call mail_get_attachment_status to retry the scan. Sending stays blocked until the file is clean.",
-        ErrorCode::AttachmentQuarantined => "The file was blocked and can never be sent. Do not retry it; ask the user for a different file.",
-        ErrorCode::AttachmentTooLarge => "Use a smaller file, or send the files in separate messages. Limits: mail_list_uploaded_attachments.",
-        ErrorCode::AttachmentChecksumMismatch => "The bytes changed or were corrupted in transfer; upload the file again.",
-        ErrorCode::MessageTooLarge => "Remove or shrink attachments: the encoded message exceeds the size limit.",
+        ErrorCode::AttachmentNotFound => {
+            "List valid ids with mail_list_uploaded_attachments, or upload the file again."
+        }
+        ErrorCode::AttachmentExpired => {
+            "Upload the file again (mail_upload_attachment or mail_create_attachment_upload); the old id is gone."
+        }
+        ErrorCode::AttachmentScanPending => {
+            "Call mail_get_attachment_status to retry the scan. Sending stays blocked until the file is clean."
+        }
+        ErrorCode::AttachmentQuarantined => {
+            "The file was blocked and can never be sent. Do not retry it; ask the user for a different file."
+        }
+        ErrorCode::AttachmentTooLarge => {
+            "Use a smaller file, or send the files in separate messages. Limits: mail_list_uploaded_attachments."
+        }
+        ErrorCode::AttachmentChecksumMismatch => {
+            "The bytes changed or were corrupted in transfer; upload the file again."
+        }
+        ErrorCode::MessageTooLarge => {
+            "Remove or shrink attachments: the encoded message exceeds the size limit."
+        }
         _ => return None,
     })
 }

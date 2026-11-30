@@ -22,7 +22,10 @@ pub trait BlobStore: Send + Sync + std::fmt::Debug + 'static {
 }
 
 fn io(e: impl std::fmt::Display) -> Error {
-    Error::new(ErrorCode::Internal, format!("attachment storage error: {e}"))
+    Error::new(
+        ErrorCode::Internal,
+        format!("attachment storage error: {e}"),
+    )
 }
 
 #[derive(Debug)]
@@ -99,7 +102,10 @@ impl BlobStore for LocalStore {
         let path = self.path_for(locator)?;
         let meta = fs::metadata(&path).map_err(io)?;
         if meta.len() > max_bytes as u64 {
-            return Err(Error::new(ErrorCode::AttachmentTooLarge, "stored attachment exceeds the read limit"));
+            return Err(Error::new(
+                ErrorCode::AttachmentTooLarge,
+                "stored attachment exceeds the read limit",
+            ));
         }
         fs::read(&path).map_err(io)
     }
@@ -157,7 +163,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(s.path_for(&loc).unwrap()).unwrap().permissions().mode();
+            let mode = fs::metadata(s.path_for(&loc).unwrap())
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         s.delete(&loc).unwrap();
@@ -177,7 +186,14 @@ mod tests {
     fn traversal_and_garbage_locators_rejected() {
         let d = tempfile::tempdir().unwrap();
         let s = LocalStore::open(d.path()).unwrap();
-        for bad in ["../../etc/passwd", "/etc/passwd", "ab/../cd", "", "zz/00000000000000000000000000000000", "ab/0000"] {
+        for bad in [
+            "../../etc/passwd",
+            "/etc/passwd",
+            "ab/../cd",
+            "",
+            "zz/00000000000000000000000000000000",
+            "ab/0000",
+        ] {
             assert!(s.get(bad, 10).is_err(), "{bad}");
             assert!(s.delete(bad).is_err(), "{bad}");
         }
@@ -188,6 +204,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = LocalStore::open(d.path()).unwrap();
         let loc = s.put(&[0u8; 100]).unwrap();
-        assert_eq!(s.get(&loc, 10).unwrap_err().code(), ErrorCode::AttachmentTooLarge);
+        assert_eq!(
+            s.get(&loc, 10).unwrap_err().code(),
+            ErrorCode::AttachmentTooLarge
+        );
     }
 }

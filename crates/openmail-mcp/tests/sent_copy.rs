@@ -12,7 +12,9 @@ use openmail_core::config::{AccountConfig, Config};
 use openmail_core::ids::AccountId;
 use openmail_mcp::{BoxFuture, Outgoing, RateLimits, build_server_with};
 use openmail_security::{Action, Principal};
-use openmail_smtp::{ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor};
+use openmail_smtp::{
+    ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor,
+};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
@@ -36,7 +38,12 @@ const WIRE: &[u8] = b"From: me@work.example\r\nSubject: wire\r\n\r\nexactly what
 
 struct AllowAll;
 impl ApprovalConsumer for AllowAll {
-    fn consume(&self, _: &str, _: &SendRequestDescriptor, _: Option<&str>) -> openmail_core::Result<()> {
+    fn consume(
+        &self,
+        _: &str,
+        _: &SendRequestDescriptor,
+        _: Option<&str>,
+    ) -> openmail_core::Result<()> {
         Ok(())
     }
 }
@@ -54,25 +61,52 @@ impl Outgoing for Double {
         static ALLOW: AllowAll = AllowAll;
         &ALLOW
     }
-    fn request_approval(&self, _: &str, _: &SendRequestDescriptor) -> openmail_core::Result<String> {
+    fn request_approval(
+        &self,
+        _: &str,
+        _: &SendRequestDescriptor,
+    ) -> openmail_core::Result<String> {
         Ok("pending-1".into())
     }
-    fn send<'a>(&'a self, _: &'a AccountConfig, _: SendRequest, _: ApprovalProof) -> BoxFuture<'a, openmail_core::Result<SendOutcome>> {
+    fn send<'a>(
+        &'a self,
+        _: &'a AccountConfig,
+        _: SendRequest,
+        _: ApprovalProof,
+    ) -> BoxFuture<'a, openmail_core::Result<SendOutcome>> {
         Box::pin(async move {
             let n = self.submissions.fetch_add(1, Ordering::SeqCst);
             Ok(if n == 0 {
-                SendOutcome::Sent { message_id: "<m1@work.example>".into(), raw: WIRE.to_vec() }
+                SendOutcome::Sent {
+                    message_id: "<m1@work.example>".into(),
+                    raw: WIRE.to_vec(),
+                }
             } else {
-                SendOutcome::AlreadyAccepted { message_id: "<m1@work.example>".into() }
+                SendOutcome::AlreadyAccepted {
+                    message_id: "<m1@work.example>".into(),
+                }
             })
         })
     }
     fn queue_sent_copy(&self, _: &AccountId, key: &str, raw: &[u8]) -> openmail_core::Result<()> {
-        self.queue.lock().unwrap().push((key.to_owned(), raw.to_vec()));
+        self.queue
+            .lock()
+            .unwrap()
+            .push((key.to_owned(), raw.to_vec()));
         Ok(())
     }
-    fn pending_sent_copy(&self, _: &AccountId, key: &str) -> openmail_core::Result<Option<Vec<u8>>> {
-        Ok(self.queue.lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, r)| r.clone()))
+    fn pending_sent_copy(
+        &self,
+        _: &AccountId,
+        key: &str,
+    ) -> openmail_core::Result<Option<Vec<u8>>> {
+        Ok(self
+            .queue
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, r)| r.clone()))
     }
     fn clear_sent_copy(&self, _: &AccountId, key: &str) -> openmail_core::Result<()> {
         self.queue.lock().unwrap().retain(|(k, _)| k != key);
@@ -93,10 +127,19 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     backend.append_sent_failures.store(1, Ordering::SeqCst);
     let copies = Arc::clone(&backend.sent_copies);
     let out = Arc::new(Double::default());
-    let p = Principal::new("agent", [AccountId::new("work").unwrap()], [Action::Send, Action::Draft]);
+    let p = Principal::new(
+        "agent",
+        [AccountId::new("work").unwrap()],
+        [Action::Send, Action::Draft],
+    );
     let (server_io, client_io) = tokio::io::duplex(1024 * 1024);
-    let server = build_server_with(Arc::new(Config::from_toml(CONFIG).unwrap()), backend, p, RateLimits::default())
-        .with_outgoing(Arc::clone(&out) as Arc<dyn Outgoing>);
+    let server = build_server_with(
+        Arc::new(Config::from_toml(CONFIG).unwrap()),
+        backend,
+        p,
+        RateLimits::default(),
+    )
+    .with_outgoing(Arc::clone(&out) as Arc<dyn Outgoing>);
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;
@@ -104,7 +147,9 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     });
     let c = ().serve(client_io).await.unwrap();
     let call = |args: Value| {
-        let Value::Object(m) = args else { unreachable!() };
+        let Value::Object(m) = args else {
+            unreachable!()
+        };
         c.call_tool(CallToolRequestParams::new("mail_send_approved").with_arguments(m))
     };
 
@@ -114,7 +159,11 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     assert_eq!(v["sent"], true);
     assert_eq!(v["sent_copy"], "retry_queued");
     assert_eq!(v["sent_copy_saved"], false);
-    assert_eq!(out.queue.lock().unwrap().len(), 1, "the exact bytes are held durably");
+    assert_eq!(
+        out.queue.lock().unwrap().len(),
+        1,
+        "the exact bytes are held durably"
+    );
     assert!(copies.lock().unwrap().is_empty());
 
     // 2. The same message again (agent retry): SMTP is NOT used to deliver it again, and the
@@ -124,8 +173,15 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     assert_eq!(v["already_sent"], true);
     assert_eq!(v["sent_copy"], "saved");
     assert_eq!(v["sent_copy_saved"], true);
-    assert_eq!(copies.lock().unwrap().as_slice(), &[WIRE.to_vec()], "Sent copy is byte-identical to the submission");
-    assert!(out.queue.lock().unwrap().is_empty(), "queue cleared after success");
+    assert_eq!(
+        copies.lock().unwrap().as_slice(),
+        &[WIRE.to_vec()],
+        "Sent copy is byte-identical to the submission"
+    );
+    assert!(
+        out.queue.lock().unwrap().is_empty(),
+        "queue cleared after success"
+    );
 
     // 3. A third call has nothing owed.
     let third = call(send_args()).await.unwrap().structured_content.unwrap();
