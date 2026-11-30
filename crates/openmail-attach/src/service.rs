@@ -9,25 +9,25 @@ use openmail_observe::observer::Observer;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::filename::sanitize_filename;
-use crate::limits::{AttachmentLimits, estimate_encoded_size};
+use crate::limits::AttachmentLimits;
 use crate::policy::{ContentPolicy, assess};
-use crate::registry::{Record, Registry, State, Upload, UploadState};
+use crate::registry::{Record, Registry, State};
 use crate::scan::{AvOutcome, Scanner};
 use crate::store::{BlobStore, LocalStore};
 
 /// Tombstones (expired/deleted rows) are kept this long for audit and clear status answers.
-const TOMBSTONE_RETENTION_SECS: i64 = 30 * 24 * 3600;
+pub(crate) const TOMBSTONE_RETENTION_SECS: i64 = 30 * 24 * 3600;
 /// A blob without a registry row is only reclaimed once this old, so an in-flight ingest
 /// (blob written, row not yet inserted) is never raced.
-const ORPHAN_GRACE_SECS: i64 = 3600;
+pub(crate) const ORPHAN_GRACE_SECS: i64 = 3600;
 const MAX_CONTENT_TYPE_LEN: usize = 100;
-const MAX_CONTENT_ID_LEN: usize = 100;
+pub(crate) const MAX_CONTENT_ID_LEN: usize = 100;
 const FALLBACK_TYPE: &str = "application/octet-stream";
-const ID_RANDOM_BYTES: usize = 16;
-const TOKEN_RANDOM_BYTES: usize = 32;
+pub(crate) const ID_RANDOM_BYTES: usize = 16;
+pub(crate) const TOKEN_RANDOM_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -98,32 +98,17 @@ impl std::fmt::Debug for Resolved {
     }
 }
 
-/// Capability returned to whoever created an upload session. The token is the only credential.
-#[derive(Debug)]
-pub struct UploadTicket {
-    pub upload: Upload,
-    pub token: String,
-}
-
-/// A claimed upload slot. Dropping it without `finish_upload`/`abort_upload` leaves the lease to
-/// expire, which re-opens the session.
-#[derive(Debug)]
-pub struct ClaimedUpload {
-    pub upload: Upload,
-    _permit: OwnedSemaphorePermit,
-}
-
-type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub struct AttachmentService {
-    registry: Registry,
-    store: Arc<dyn BlobStore>,
-    scanner: Scanner,
-    policy: ContentPolicy,
-    limits: AttachmentLimits,
-    clock: Clock,
-    receivers: Arc<Semaphore>,
-    observer: Observer,
+    pub(crate) registry: Registry,
+    pub(crate) store: Arc<dyn BlobStore>,
+    pub(crate) scanner: Scanner,
+    pub(crate) policy: ContentPolicy,
+    pub(crate) limits: AttachmentLimits,
+    pub(crate) clock: Clock,
+    pub(crate) receivers: Arc<Semaphore>,
+    pub(crate) observer: Observer,
 }
 
 impl std::fmt::Debug for AttachmentService {
@@ -145,18 +130,18 @@ pub fn rfc3339(unix: i64) -> String {
         .unwrap_or_default()
 }
 
-fn random_hex(n: usize) -> Result<String> {
+pub(crate) fn random_hex(n: usize) -> Result<String> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b)
         .map_err(|_| Error::new(ErrorCode::Internal, "OS random source unavailable"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-fn hex(d: &[u8]) -> String {
+pub(crate) fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256_hex(b: &[u8]) -> String {
+pub(crate) fn sha256_hex(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
 
@@ -176,13 +161,6 @@ pub fn safe_content_type(raw: &str) -> String {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/.+-_".contains(&b));
     if ok { base } else { FALLBACK_TYPE.to_owned() }
-}
-
-fn valid_content_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_CONTENT_ID_LEN
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
 }
 
 impl AttachmentService {
@@ -258,11 +236,11 @@ impl AttachmentService {
         &self.scanner
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 
-    fn retention_secs(&self) -> i64 {
+    pub(crate) fn retention_secs(&self) -> i64 {
         i64::try_from(self.limits.retention.as_secs()).unwrap_or(i64::MAX / 4)
     }
 
@@ -534,7 +512,7 @@ impl AttachmentService {
         Ok(())
     }
 
-    fn load_verified(&self, rec: &Record) -> Result<Vec<u8>> {
+    pub(crate) fn load_verified(&self, rec: &Record) -> Result<Vec<u8>> {
         let bytes = self
             .store
             .get(&rec.locator, self.limits.max_attachment_bytes)?;
@@ -546,324 +524,6 @@ impl AttachmentService {
             ));
         }
         Ok(bytes)
-    }
-
-    // ---- composing -------------------------------------------------------------------------
-
-    /// Loads attachments for a message. Everything is validated before anything is touched, then
-    /// expiry slides forward. Bytes are re-hashed against the registry, so a swapped file on disk
-    /// is a hard error rather than a silently different message.
-    pub fn resolve(&self, account: &str, refs: &[AttachmentRef]) -> Result<Vec<Resolved>> {
-        if refs.len() > self.limits.max_attachments_per_message {
-            return Err(Error::new(
-                ErrorCode::LimitExceeded,
-                format!(
-                    "at most {} attachments per message",
-                    self.limits.max_attachments_per_message
-                ),
-            ));
-        }
-        let now = self.now();
-        let mut out: Vec<Resolved> = Vec::with_capacity(refs.len());
-        let mut total = 0usize;
-        for (i, r) in refs.iter().enumerate() {
-            if refs[..i].iter().any(|p| p.id == r.id) {
-                return Err(Error::new(
-                    ErrorCode::InvalidInput,
-                    "the same attachment_id is listed twice",
-                ));
-            }
-            let rec = self.status(account, &r.id)?;
-            match rec.state {
-                State::Quarantined => {
-                    return Err(Error::new(
-                        ErrorCode::AttachmentQuarantined,
-                        format!(
-                            "attachment {} was blocked: {}",
-                            rec.id,
-                            rec.scan_detail.clone().unwrap_or_default()
-                        ),
-                    ));
-                }
-                State::Scanning => {
-                    return Err(Error::new(
-                        ErrorCode::AttachmentScanPending,
-                        format!("attachment {} has no scan verdict yet", rec.id),
-                    ));
-                }
-                State::Expired => {
-                    return Err(Error::new(
-                        ErrorCode::AttachmentExpired,
-                        format!("attachment {} expired; upload it again", rec.id),
-                    ));
-                }
-                State::Deleted => return Err(not_found()),
-                State::Ready | State::Attached => {}
-            }
-            let data = self.load_verified(&rec)?;
-            total += data.len();
-            let content_id = if r.inline {
-                if !rec.content_type.starts_with("image/") || rec.content_type.contains("svg") {
-                    return Err(Error::new(
-                        ErrorCode::InvalidInput,
-                        "only raster images (png, jpeg, gif, webp) can be inline",
-                    ));
-                }
-                let cid = r
-                    .content_id
-                    .clone()
-                    .unwrap_or_else(|| format!("{}@openmail", rec.id));
-                if !valid_content_id(&cid) {
-                    return Err(Error::new(
-                        ErrorCode::InvalidInput,
-                        "content_id must be 1-100 chars of [A-Za-z0-9._@-]",
-                    ));
-                }
-                if out.iter().any(|o| o.content_id.as_deref() == Some(&cid)) {
-                    return Err(Error::new(
-                        ErrorCode::InvalidInput,
-                        "content_id values must be unique within a message",
-                    ));
-                }
-                Some(cid)
-            } else {
-                None
-            };
-            let filename = r
-                .filename
-                .as_deref()
-                .map_or_else(|| rec.filename.clone(), sanitize_filename);
-            // A different name changes how the content is judged (a script stored as notes.txt must
-            // not become run.bat): re-run the content policy under the name that will be sent.
-            if filename != rec.filename {
-                let again = assess(&filename, &rec.content_type, &data, &self.policy);
-                if !again.blocked.is_empty() {
-                    return Err(Error::new(
-                        ErrorCode::AttachmentQuarantined,
-                        format!(
-                            "attachment {} cannot be sent as '{}': {}",
-                            rec.id,
-                            filename,
-                            again.blocked.join("; ")
-                        ),
-                    ));
-                }
-            }
-            out.push(Resolved {
-                id: rec.id.clone(),
-                filename,
-                content_type: rec.content_type.clone(),
-                data,
-                sha256: rec.sha256.clone(),
-                content_id,
-                scan_status: rec.scan_status.clone(),
-                av_scanned: rec.av_scanned,
-            });
-        }
-        if total > self.limits.max_total_raw_bytes {
-            return Err(Error::new(
-                ErrorCode::AttachmentTooLarge,
-                format!(
-                    "attachments total {total} bytes; the per-message limit is {}",
-                    self.limits.max_total_raw_bytes
-                ),
-            ));
-        }
-        let estimate = estimate_encoded_size(total, 0);
-        if estimate > self.limits.max_encoded_message_bytes {
-            return Err(Error::new(
-                ErrorCode::MessageTooLarge,
-                format!("encoded message would be about {estimate} bytes"),
-            ));
-        }
-        let new_expiry = now + self.retention_secs();
-        for r in &out {
-            if !self.registry.mark_used(&r.id, new_expiry)? {
-                return Err(Error::new(
-                    ErrorCode::AttachmentExpired,
-                    format!("attachment {} expired; upload it again", r.id),
-                ));
-            }
-        }
-        Ok(out)
-    }
-
-    // ---- upload sessions -------------------------------------------------------------------
-
-    pub fn create_upload(
-        &self,
-        account: &str,
-        created_by: &str,
-        filename: Option<&str>,
-        content_type: Option<&str>,
-        expected_sha256: Option<&str>,
-        purpose: Option<&str>,
-    ) -> Result<UploadTicket> {
-        let now = self.now();
-        let mut raw = [0u8; TOKEN_RANDOM_BYTES];
-        getrandom::fill(&mut raw)
-            .map_err(|_| Error::new(ErrorCode::Internal, "OS random source unavailable"))?;
-        let token = base64url(&raw);
-        let ttl = i64::try_from(self.limits.upload_ttl.as_secs()).unwrap_or(900);
-        let upload = Upload {
-            id: format!("upl_{}", random_hex(ID_RANDOM_BYTES)?),
-            account: account.to_owned(),
-            created_by: created_by.to_owned(),
-            filename: filename.map(sanitize_filename),
-            content_type: content_type.map(safe_content_type),
-            max_bytes: self.limits.max_attachment_bytes as u64,
-            expected_sha256: expected_sha256.map(|s| s.trim().to_ascii_lowercase()),
-            purpose: purpose.map(|p| p.chars().take(200).collect()),
-            state: UploadState::Pending,
-            attachment_id: None,
-            detail: None,
-            expires_unix: now + ttl,
-        };
-        self.registry.create_upload(
-            &upload,
-            &sha256_hex(token.as_bytes()),
-            now,
-            self.limits.account_max_open_uploads,
-        )?;
-        tracing::info!(target: "openmail::attachments", event = "upload_session_created", upload = %upload.id, account = %account);
-        Ok(UploadTicket { upload, token })
-    }
-
-    /// Takes the single upload slot for `token`. Unknown, expired, used and malformed tokens are
-    /// one indistinguishable error.
-    pub fn claim_upload(&self, token: &str) -> Result<ClaimedUpload> {
-        let upload = self
-            .registry
-            .claim_upload(&sha256_hex(token.as_bytes()), self.now())?;
-        let Ok(permit) = Arc::clone(&self.receivers).try_acquire_owned() else {
-            self.registry
-                .release_upload(&upload.id, true, "server busy")?;
-            return Err(Error::new(
-                ErrorCode::RateLimited,
-                "the server is receiving too many uploads; retry shortly",
-            ));
-        };
-        Ok(ClaimedUpload {
-            upload,
-            _permit: permit,
-        })
-    }
-
-    pub async fn finish_upload(
-        &self,
-        claim: ClaimedUpload,
-        bytes: Vec<u8>,
-        filename_hint: Option<&str>,
-        content_type_hint: Option<&str>,
-    ) -> Result<Record> {
-        let up = &claim.upload;
-        let req = IngestRequest {
-            account: up.account.clone(),
-            created_by: up.created_by.clone(),
-            filename: up
-                .filename
-                .clone()
-                .or_else(|| filename_hint.map(str::to_owned))
-                .unwrap_or_default(),
-            declared_type: up
-                .content_type
-                .clone()
-                .or_else(|| content_type_hint.map(str::to_owned))
-                .unwrap_or_default(),
-            bytes,
-            expected_sha256: up.expected_sha256.clone(),
-            source: Source::Upload,
-            source_ref: Some(up.id.clone()),
-            purpose: up.purpose.clone(),
-        };
-        match self.ingest(req).await {
-            Ok(rec) => {
-                if !self.registry.complete_upload(&up.id, &rec.id)? {
-                    // The lease lapsed and another request finished this link first: keep one
-                    // attachment per link, discard this one.
-                    if let Some(locator) = self.registry.mark_deleted(&rec.id)?
-                        && !locator.is_empty()
-                    {
-                        self.store.delete(&locator)?;
-                    }
-                    return Err(Error::new(
-                        ErrorCode::AttachmentNotFound,
-                        "unknown or expired upload link",
-                    ));
-                }
-                Ok(rec)
-            }
-            Err(e) => {
-                self.registry.release_upload(&up.id, true, &e.to_string())?;
-                Err(e)
-            }
-        }
-    }
-
-    pub fn abort_upload(&self, claim: &ClaimedUpload, detail: &str) -> Result<()> {
-        self.registry.release_upload(&claim.upload.id, true, detail)
-    }
-
-    /// Upload session plus its attachment once complete; visible only on the creating account.
-    pub fn upload_status(
-        &self,
-        account: &str,
-        upload_id: &str,
-    ) -> Result<(Upload, Option<Record>)> {
-        let mut up = self
-            .registry
-            .get_upload(upload_id)?
-            .filter(|u| u.account == account)
-            .ok_or_else(not_found)?;
-        if matches!(up.state, UploadState::Pending | UploadState::Uploading)
-            && up.expires_unix <= self.now()
-        {
-            up.state = UploadState::Expired;
-        }
-        let rec = match &up.attachment_id {
-            Some(id) => self.registry.get(id)?,
-            None => None,
-        };
-        Ok((up, rec))
-    }
-
-    // ---- maintenance -----------------------------------------------------------------------
-
-    /// Expires overdue attachments and upload sessions, deletes their blobs, removes orphaned
-    /// blobs and old tombstones. Safe to run concurrently with normal traffic.
-    pub fn gc(&self) -> Result<GcReport> {
-        let now = self.now();
-        let mut report = GcReport::default();
-        for locator in self.registry.expire_due(now)? {
-            self.store.delete(&locator)?;
-            report.expired += 1;
-            self.observer
-                .incr(Counter::AttachmentsExpired, &Labels::none());
-        }
-        let live = self.registry.live_locators()?;
-        for (locator, modified) in self.store.list()? {
-            if !live.contains(&locator) && now - modified > ORPHAN_GRACE_SECS {
-                self.store.delete(&locator)?;
-                report.orphans += 1;
-            }
-        }
-        report.purged = self
-            .registry
-            .purge_tombstones(now - TOMBSTONE_RETENTION_SECS)?;
-        if report.expired + report.orphans + report.purged > 0 {
-            tracing::info!(target: "openmail::attachments", event = "gc", expired = report.expired, orphans = report.orphans, purged = report.purged);
-        }
-        Ok(report)
-    }
-
-    pub async fn health(&self) -> Result<()> {
-        self.store.health()?;
-        self.scanner.health().await.map_err(|e| {
-            Error::new(
-                ErrorCode::ConnectionFailed,
-                format!("antivirus scanner: {e}"),
-            )
-        })
     }
 }
 
@@ -894,14 +554,7 @@ impl ScreenReport {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct GcReport {
-    pub expired: usize,
-    pub orphans: usize,
-    pub purged: usize,
-}
-
-fn not_found() -> Error {
+pub(crate) fn not_found() -> Error {
     Error::new(ErrorCode::AttachmentNotFound, "no such attachment")
 }
 
@@ -919,7 +572,7 @@ fn ready(rec: &mut Record, av: bool, detail: Option<String>) {
     rec.scan_detail = detail;
 }
 
-fn base64url(b: &[u8]) -> String {
+pub(crate) fn base64url(b: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }

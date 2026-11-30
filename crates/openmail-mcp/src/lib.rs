@@ -15,6 +15,7 @@ mod output_attach;
 mod output_write;
 mod sanitize;
 mod search;
+mod sent_copy;
 mod server;
 mod stdio;
 mod tools_attach;
