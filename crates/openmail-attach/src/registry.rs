@@ -35,7 +35,9 @@ PRAGMA user_version = 1;
 ";
 
 /// Wall-clock lease on an in-flight upload: a crashed uploader frees the session after this.
-pub const UPLOAD_LEASE_SECS: i64 = 120;
+/// Must exceed the HTTP route's request timeout (5 min) so a slow but live upload is never
+/// claimable by a second request.
+pub const UPLOAD_LEASE_SECS: i64 = 330;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -421,6 +423,18 @@ impl Registry {
         if u.expires_unix <= now || !claimable {
             return Err(Error::new(ErrorCode::AttachmentNotFound, "unknown or expired upload link"));
         }
+        // One live stream per account: a holder of several links cannot occupy the server-wide
+        // receiver slots and starve other accounts.
+        let busy: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM uploads WHERE account=?1 AND state='UPLOADING' AND lease_unix>?2 AND id<>?3",
+                params![u.account, now, u.id],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if busy > 0 {
+            return Err(Error::new(ErrorCode::RateLimited, "another upload for this account is in progress; retry shortly"));
+        }
         tx.execute(
             "UPDATE uploads SET state='UPLOADING', lease_unix=?2 WHERE id=?1",
             params![u.id, now + UPLOAD_LEASE_SECS],
@@ -431,11 +445,13 @@ impl Registry {
         Ok(u)
     }
 
-    pub fn complete_upload(&self, id: &str, attachment_id: &str) -> Result<()> {
-        self.lock()
+    /// False when the session was no longer `UPLOADING` (someone else completed it).
+    pub fn complete_upload(&self, id: &str, attachment_id: &str) -> Result<bool> {
+        let n = self
+            .lock()
             .execute("UPDATE uploads SET state='COMPLETE', attachment_id=?2, lease_unix=NULL WHERE id=?1 AND state='UPLOADING'", params![id, attachment_id])
             .map_err(db)?;
-        Ok(())
+        Ok(n == 1)
     }
 
     /// `retryable`: the same link may be used again (network cut). Otherwise the session is dead.

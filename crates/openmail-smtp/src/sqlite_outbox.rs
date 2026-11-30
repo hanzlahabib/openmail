@@ -36,6 +36,9 @@ CREATE INDEX audit_account_idx ON audit (account, id);
 
 /// Messages the server accepted but whose Sent-folder copy could not be stored yet. Holding the
 /// exact bytes lets the copy be retried without ever re-submitting the message over SMTP.
+/// How long an unstored Sent copy is kept for retry (2 weeks).
+const SENT_COPY_TTL_SECS: i64 = 14 * 24 * 3600;
+
 const SENT_COPY_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sent_copy_queue (
   account TEXT NOT NULL, idempotency_key TEXT NOT NULL, raw BLOB NOT NULL,
@@ -108,6 +111,9 @@ impl SqliteOutbox {
     /// Remembers an accepted message whose Sent copy failed. Idempotent per key.
     pub fn queue_sent_copy(&self, account: &AccountId, key: &str, raw: &[u8]) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
+        // The queue holds whole messages: drop entries nobody finished within two weeks.
+        conn.execute("DELETE FROM sent_copy_queue WHERE created_unix < ?1", params![now().0 - SENT_COPY_TTL_SECS])
+            .map_err(internal)?;
         conn.execute(
             "INSERT INTO sent_copy_queue (account, idempotency_key, raw, created_unix) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (account, idempotency_key) DO UPDATE SET attempts = attempts + 1",

@@ -489,6 +489,21 @@ impl<B: FullBackend> OpenMailServer<B> {
         } else {
             principal.client_id().to_owned()
         };
+        // This exact message was already accepted by SMTP and only its Sent copy is owed: finishing
+        // that needs no new approval (nothing is sent), and asking for one would make the owner
+        // approve the same message twice.
+        if let Ok(Some(raw)) = outgoing.pending_sent_copy(&cfg.id, &key) {
+            let message_id = header_value(&raw, "message-id").unwrap_or_default();
+            let sent_copy = self.retry_owed_sent_copy(outgoing, cfg, &key).await;
+            return Ok(Json(SendOut {
+                sent: true,
+                already_sent: true,
+                message_id,
+                sent_copy_saved: sent_copy == SentCopy::Saved,
+                sent_copy: sent_copy.as_str().to_owned(),
+                attachment_count: request.attachments.len(),
+            }));
+        }
         let proof = match ApprovalProof::obtain(&recorder, &who, &cfg.id, &request, approval) {
             Ok(proof) => proof,
             Err(e) => {
@@ -613,6 +628,20 @@ impl SentCopy {
             Self::NotNeeded => "not_needed",
         }
     }
+}
+
+/// First header with this (lower-case) name from a raw message's header block.
+fn header_value(raw: &[u8], name: &str) -> Option<String> {
+    let head = raw.split(|b| *b == b'\n').take_while(|l| !l.is_empty() && *l != b"\r");
+    for line in head {
+        let text = String::from_utf8_lossy(line);
+        if let Some((k, v)) = text.split_once(':')
+            && k.trim().eq_ignore_ascii_case(name)
+        {
+            return Some(v.trim().to_owned());
+        }
+    }
+    None
 }
 
 /// No approval, or one that does not verify for exactly this message: always the same code, so a

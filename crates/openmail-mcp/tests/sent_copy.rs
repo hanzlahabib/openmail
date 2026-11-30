@@ -131,6 +131,7 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     let third = call(send_args()).await.unwrap().structured_content.unwrap();
     assert_eq!(third["sent_copy"], "not_needed");
     assert_eq!(copies.lock().unwrap().len(), 1, "no duplicate Sent copies");
-    // Delivery was submitted by the first call only; the others were idempotent replays.
-    assert_eq!(out.submissions.load(Ordering::SeqCst), 3, "the double saw 3 calls");
+    // Call 2 finished the owed copy without touching SMTP or needing a second approval. Calls 1
+    // and 3 reached the outbox; it delivered the first and answered AlreadyAccepted to the third.
+    assert_eq!(out.submissions.load(Ordering::SeqCst), 2);
 }

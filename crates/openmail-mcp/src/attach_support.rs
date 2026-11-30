@@ -77,6 +77,22 @@ impl<B: FullBackend> OpenMailServer<B> {
         metas: &[AttachmentMeta],
     ) -> Result<Vec<Attachment>, ToolError> {
         let cap = self.attachment_read_cap();
+        // Refuse from the metadata before downloading or scanning anything: this runs before the
+        // approval check, so it must not be a way to make the server do unbounded work.
+        if let Some(service) = &self.attachments {
+            let limits = service.limits();
+            let declared: u64 = metas.iter().map(|m| u64::from(m.size)).sum();
+            if metas.len() > limits.max_attachments_per_message || declared > limits.max_total_raw_bytes as u64 {
+                return Err(Error::new(
+                    ErrorCode::AttachmentTooLarge,
+                    format!(
+                        "the message has {} attachments totalling about {declared} bytes; limits are {} files and {} bytes",
+                        metas.len(), limits.max_attachments_per_message, limits.max_total_raw_bytes
+                    ),
+                )
+                .into());
+            }
+        }
         let mut out = Vec::new();
         let mut total = 0usize;
         for meta in metas {

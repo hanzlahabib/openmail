@@ -246,7 +246,7 @@ async fn crashed_uploader_lease_lapses() {
     let claim = f.svc.claim_upload(&t.token).unwrap();
     drop(claim); // process died mid-upload: state stays UPLOADING until the lease lapses
     assert!(f.svc.claim_upload(&t.token).is_err());
-    f.clock.fetch_add(121, Ordering::SeqCst);
+    f.clock.fetch_add(331, Ordering::SeqCst);
     assert!(f.svc.claim_upload(&t.token).is_ok());
 }
 
@@ -265,7 +265,7 @@ async fn concurrent_receivers_are_bounded() {
     let l = AttachmentLimits { max_concurrent_uploads: 1, account_max_open_uploads: 5, ..AttachmentLimits::default() };
     let f = fixture_with(l, Scanner::BuiltinOnly);
     let a = f.svc.create_upload("work", "x", None, None, None, None).unwrap();
-    let b = f.svc.create_upload("work", "x", None, None, None, None).unwrap();
+    let b = f.svc.create_upload("other", "x", None, None, None, None).unwrap();
     let first = f.svc.claim_upload(&a.token).unwrap();
     assert_eq!(f.svc.claim_upload(&b.token).unwrap_err().code(), ErrorCode::RateLimited);
     drop(first);
@@ -406,4 +406,40 @@ async fn metrics_count_outcomes_without_leaking_filenames() {
     assert_eq!(metrics.histogram_totals(Histogram::AttachmentIngest).0, 3);
     let text = metrics.render_prometheus();
     assert!(!text.contains("secret-contract-name") && !text.contains("bad.pdf"));
+}
+
+#[tokio::test]
+async fn renaming_at_attach_time_is_judged_under_the_new_name() {
+    let f = fixture();
+    let rec = f.svc.ingest(req("work", "notes.txt", b"@echo off\r\ncalc.exe")).await.unwrap();
+    assert_eq!(rec.state, State::Ready, "harmless as .txt");
+    let as_bat = AttachmentRef { id: rec.id.clone(), filename: Some("run.bat".into()), ..AttachmentRef::default() };
+    assert_eq!(f.svc.resolve("work", &[as_bat]).unwrap_err().code(), ErrorCode::AttachmentQuarantined);
+    let ok = AttachmentRef { id: rec.id, filename: Some("readme.txt".into()), ..AttachmentRef::default() };
+    assert!(f.svc.resolve("work", &[ok]).is_ok());
+}
+
+#[tokio::test]
+async fn a_link_yields_one_attachment_even_if_two_requests_race_past_the_lease() {
+    let f = fixture();
+    let t = f.svc.create_upload("work", "a", Some("a.pdf"), None, None, None).unwrap();
+    let slow = f.svc.claim_upload(&t.token).unwrap();
+    f.clock.fetch_add(331, Ordering::SeqCst); // lease lapsed while the first stream is still running
+    let second = f.svc.claim_upload(&t.token).unwrap();
+    f.svc.finish_upload(second, PDF.to_vec(), None, None).await.unwrap();
+    let late = f.svc.finish_upload(slow, PDF.to_vec(), None, None).await.unwrap_err();
+    assert_eq!(late.code(), ErrorCode::AttachmentNotFound);
+    assert_eq!(f.svc.list("work").unwrap().len(), 1, "exactly one attachment per link");
+    assert_eq!(f.svc.usage("work").unwrap().0, 1);
+}
+
+#[tokio::test]
+async fn one_account_cannot_hold_several_receiver_slots() {
+    let f = fixture();
+    let a = f.svc.create_upload("work", "x", None, None, None, None).unwrap();
+    let b = f.svc.create_upload("work", "x", None, None, None, None).unwrap();
+    let other = f.svc.create_upload("other", "x", None, None, None, None).unwrap();
+    let _first = f.svc.claim_upload(&a.token).unwrap();
+    assert_eq!(f.svc.claim_upload(&b.token).unwrap_err().code(), ErrorCode::RateLimited);
+    assert!(f.svc.claim_upload(&other.token).is_ok(), "other accounts are unaffected");
 }

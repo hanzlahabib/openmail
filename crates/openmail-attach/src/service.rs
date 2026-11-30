@@ -472,9 +472,21 @@ impl AttachmentService {
             } else {
                 None
             };
+            let filename = r.filename.as_deref().map_or_else(|| rec.filename.clone(), sanitize_filename);
+            // A different name changes how the content is judged (a script stored as notes.txt must
+            // not become run.bat): re-run the content policy under the name that will be sent.
+            if filename != rec.filename {
+                let again = assess(&filename, &rec.content_type, &data, &self.policy);
+                if !again.blocked.is_empty() {
+                    return Err(Error::new(
+                        ErrorCode::AttachmentQuarantined,
+                        format!("attachment {} cannot be sent as '{}': {}", rec.id, filename, again.blocked.join("; ")),
+                    ));
+                }
+            }
             out.push(Resolved {
                 id: rec.id.clone(),
-                filename: r.filename.as_deref().map_or_else(|| rec.filename.clone(), sanitize_filename),
+                filename,
                 content_type: rec.content_type.clone(),
                 data,
                 sha256: rec.sha256.clone(),
@@ -563,7 +575,16 @@ impl AttachmentService {
         };
         match self.ingest(req).await {
             Ok(rec) => {
-                self.registry.complete_upload(&up.id, &rec.id)?;
+                if !self.registry.complete_upload(&up.id, &rec.id)? {
+                    // The lease lapsed and another request finished this link first: keep one
+                    // attachment per link, discard this one.
+                    if let Some(locator) = self.registry.mark_deleted(&rec.id)?
+                        && !locator.is_empty()
+                    {
+                        self.store.delete(&locator)?;
+                    }
+                    return Err(Error::new(ErrorCode::AttachmentNotFound, "unknown or expired upload link"));
+                }
                 Ok(rec)
             }
             Err(e) => {
