@@ -49,8 +49,22 @@ pub enum Command {
     Brief(BriefArgs),
     /// Out-of-band send approvals (never reachable from an MCP tool).
     Approvals(ApprovalsArgs),
+    /// Outgoing attachments on the server host: add, inspect, delete, clean up (never reachable
+    /// from an MCP tool).
+    Attachments(AttachmentsArgs),
     /// Built-in OAuth authorization server helpers.
     Oauth(OauthArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AttachmentsArgs {
+    #[arg(skip)]
+    pub config: PathBuf,
+    /// Print machine-readable JSON instead of readable lines.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub action: crate::attachments_cmd::AttachmentsAction,
 }
 
 #[derive(Debug, Args)]

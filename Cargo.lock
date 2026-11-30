@@ -2372,6 +2372,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "openmail-attach",
  "openmail-authserver",
  "openmail-briefs",
  "openmail-core",
