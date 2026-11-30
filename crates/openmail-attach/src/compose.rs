@@ -70,7 +70,11 @@ impl AttachmentService {
             let data = self.load_verified(&rec)?;
             total += data.len();
             let content_id = if r.inline {
-                if !rec.content_type.starts_with("image/") || rec.content_type.contains("svg") {
+                if !rec
+                    .detected_type
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("image/") && !t.contains("svg"))
+                {
                     return Err(Error::new(
                         ErrorCode::InvalidInput,
                         "only raster images (png, jpeg, gif, webp) can be inline",

@@ -1,7 +1,7 @@
 # Test evidence
 
 All numbers are from `cargo test --workspace --offline --no-fail-fast` on branch
-`feat/outgoing-attachments` at the commit that carries this file: **639 passed, 0 failed**;
+`feat/outgoing-attachments` at the commit that carries this file: **646 passed, 0 failed**;
 `cargo clippy --workspace --tests` and `cargo fmt --check` report nothing. Docker was available, so
 the GreenMail-backed suites ran (they are skipped loudly without docker; `OPENMAIL_REQUIRE_DOCKER=1`
 makes them fail instead).
@@ -42,7 +42,16 @@ a real ClamAV, a live ChatGPT or Claude client.
   approval is demanded; 14-day expiry (`sent_copy.rs`).
 * Forward/send-draft downloaded and scanned before any limit check → refused from metadata first.
 
-Remaining reviewer items and their disposition are listed at the end of this file.
+Second batch (also fixed, with tests): `clean` status shown with no antivirus → `passed_policy`; inline
+parts now require *detected* raster-image type; quarantined rows capped and excluded from the listing;
+PDF header anywhere in the first KiB and `#`-escaped keys; zip end-record must reach EOF; more
+dangerous extensions; `UploadTicket` no longer prints its token; quota error on PUT → 507.
+
+Reviewer items accepted as documented limitations rather than code changes: `allow_cross_account`
+is not an injection safeguard (the agent sets it); screening of draft/forward parts is skipped when
+attachments are switched off; upload URLs are visible to reverse-proxy access logs; HTML/SVG files
+are still allowed as ordinary attachments; heuristic PDF/archive inspection. The reviewer found no
+path to send without owner approval and no cross-account access.
 
 ## Test inventory (new or extended)
 

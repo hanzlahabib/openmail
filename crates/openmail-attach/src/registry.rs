@@ -10,6 +10,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::limits::AttachmentLimits;
 
+/// Rows (including blocked ones) allowed per account as a multiple of the stored-file cap.
+const MAX_ROWS_PER_STORED: usize = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -258,6 +260,24 @@ impl Registry {
                 ));
             }
         }
+        // Blocked uploads keep a metadata row but no bytes; bound them so they cannot grow the table.
+        let rows: i64 = tx
+            .query_row(
+                &format!("SELECT COUNT(*) FROM attachments WHERE account=?1 AND state IN {LIVE}"),
+                params![r.account],
+                |row| row.get(0),
+            )
+            .map_err(db)?;
+        if usize::try_from(rows).unwrap_or(usize::MAX)
+            >= limits
+                .account_max_attachments
+                .saturating_mul(MAX_ROWS_PER_STORED)
+        {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                "too many stored or blocked attachments for this account; wait for expiry or delete some",
+            ));
+        }
         tx.execute(
             "INSERT INTO attachments (id,account,created_by,original_filename,filename,declared_type,detected_type,content_type,size,sha256,locator,source,source_ref,purpose,state,scan_status,av_scanned,scan_detail,created_unix,expires_unix,used_count)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
@@ -341,7 +361,7 @@ impl Registry {
     pub fn list(&self, account: &str, now: i64) -> Result<Vec<Record>> {
         let conn = self.lock();
         let mut st = conn
-            .prepare(&format!("SELECT * FROM attachments WHERE account=?1 AND state IN {LIVE} AND expires_unix>?2 ORDER BY created_unix DESC LIMIT 200"))
+            .prepare("SELECT * FROM attachments WHERE account=?1 AND state IN ('SCANNING','READY','ATTACHED') AND expires_unix>?2 ORDER BY created_unix DESC LIMIT 200")
             .map_err(db)?;
         let rows = st
             .query_map(params![account, now], record_from)

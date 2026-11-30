@@ -479,7 +479,7 @@ impl AttachmentService {
             }
             AvOutcome::NotConfigured => {
                 self.registry
-                    .finish_scan(id, State::Ready, "clean", false, None)?;
+                    .finish_scan(id, State::Ready, "passed_policy", false, None)?;
             }
             AvOutcome::Unavailable(why) if self.scanner.fail_closed() => {
                 tracing::warn!(target: "openmail::attachments", event = "scan_unavailable", attachment = %id);
@@ -492,7 +492,7 @@ impl AttachmentService {
                 self.registry.finish_scan(
                     id,
                     State::Ready,
-                    "clean",
+                    "passed_policy",
                     false,
                     Some(&format!("scanner unavailable, static policy only: {why}")),
                 )?;
@@ -567,7 +567,7 @@ fn quarantine(rec: &mut Record, why: &str) {
 
 fn ready(rec: &mut Record, av: bool, detail: Option<String>) {
     rec.state = State::Ready;
-    rec.scan_status = "clean".to_owned();
+    rec.scan_status = if av { "clean" } else { "passed_policy" }.to_owned();
     rec.av_scanned = av;
     rec.scan_detail = detail;
 }

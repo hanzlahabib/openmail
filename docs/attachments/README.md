@@ -151,7 +151,7 @@ All examples assume `account: "hello-example-com"` and show only the arguments.
 // 1. once
 mail_upload_attachment { "account": "hello-example-com", "filename": "Invoice-2026-114.pdf",
   "content_type": "application/pdf", "data_base64": "JVBERi0x…", "expected_sha256": "9f2c…" }
-// → { "attachment_id": "att_9f2c…", "size_bytes": 48211, "status": "READY", "scan": {"status":"clean","av_scanned":false} }
+// → { "attachment_id": "att_9f2c…", "size_bytes": 48211, "status": "READY", "scan": {"status":"passed_policy","av_scanned":false} }
 // 2. show the preview to the user, then
 mail_send_approved { "account": "hello-example-com", "to": [{"email":"ap@client.example"}],
   "subject": "Invoice 2026-114", "text": "Invoice attached.",
@@ -196,8 +196,10 @@ mail_create_draft { "account": "…", "to": [{"email":"pm@acme.example"}], "subj
   remote backend would be a false claim). Encryption at rest is the operator's disk encryption.
 * **Remote-URL ingestion is not implemented** (optional in the brief; every safe design needs DNS
   pinning and redirect re-validation). ChatGPT sandbox paths are never fetched.
-* **Antivirus is optional.** Without ClamAV only the static policy runs and every manifest says
-  `NOT virus-scanned`. The policy does not open nested archives, encrypted 7z/RAR, or PDF object streams.
+* **Antivirus is optional.** Without ClamAV only the static policy runs; `scan.status` is then `passed_policy` (never `clean`) and every manifest says `NOT virus-scanned`. The policy does not open nested archives, encrypted 7z/RAR, or PDF object streams; scripts are recognised by extension (a growing list) or `#!`; `.html/.htm/.svg` are allowed, so HTML smuggling is not blocked; PDF checks are string heuristics.
+* **`allow_cross_account` is not a safeguard against prompt injection** — the agent sets it itself. It exists to make cross-account copies explicit and auditable. The real controls are the read/draft permissions and the owner's approval.
+* With `OPENMAIL_ATTACHMENTS=off`, parts of drafts and forwards are **not** screened (there is no service to screen with); forwards still need human approval.
+* Upload links are bearer URLs: a reverse proxy that logs request paths records them. Strip the `/upload/` path from proxy logs.
 * **Real ChatGPT / Claude Code connector runs were not performed** in this work; see CLIENTS.md for
   exactly what was and was not exercised.
 * The SMTP client trusts only the built-in web roots (plus test-injected roots); SMTP servers behind a

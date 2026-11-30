@@ -16,7 +16,7 @@ Out of scope: a compromised server host or operator account.
 | 5 | Path traversal / arbitrary file read | No tool takes a path or URL. Storage keys are server-generated hex and validated to `xx/<32 hex>` before any filesystem call. Filenames are display text only. | `store.rs` tests |
 | 6 | Header / MIME injection | Built with lettre; CR/LF/NUL in filename, content type, Content-ID rejected; Content-ID restricted to `[A-Za-z0-9._@-]`; non-ASCII names use RFC 2231; quotes/semicolons in names stay data. | `mime_attachments.rs` |
 | 7 | Dangerous file types | Static policy (below) + optional ClamAV; blocked content is **not retained**; quarantined/scan-pending cannot be sent. Content is re-judged when a different filename is chosen at attach time. | `policy.rs` tests, `service.rs` tests |
-| 8 | "Clean" claimed without a scan | `av_scanned` is true only after clamd answered; manifests say `NOT virus-scanned` otherwise; with clamd configured the default is fail-closed. | `clamav_*`, `fail_open_records…` |
+| 8 | "Clean" claimed without a scan | `scan.status` is `clean` only after clamd answered, otherwise `passed_policy`; `av_scanned` is true only after clamd answered; manifests say `NOT virus-scanned` otherwise; with clamd configured the default is fail-closed. | `clamav_*`, `fail_open_records…` |
 | 9 | Upload-link abuse | Capability token (256-bit, only SHA-256 stored), one account, 15 min, claim-before-read, hard byte cap by header and while streaming, replay → 404, one live stream per account, 4 global receivers, per-IP rate limit, `no-store`/`no-referrer`/CSP headers. | `upload_e2e.rs`, `service.rs` tests |
 | 10 | Resource exhaustion | Per-file/per-message/per-account/queue caps, attachment count cap, open-session cap, expiry + GC, orphan sweep, size checks from metadata before downloading draft/forward parts. | `service.rs`, `attach_support.rs` |
 | 11 | Reuse/forward as exfiltration | Reuse needs *read* on the source account and *draft/send* on the destination; cross-account needs an explicit flag; every reused or forwarded part passes the same policy and antivirus; forwards need a human approval. | `reuse_received_attachment_respects…`, `forwarding_can_keep_drop…` |
@@ -55,7 +55,7 @@ which of the two ran.
 ## Independent review
 
 A separate reviewer (fresh context, read-only, allowed to run probes) attacked the invariants above.
-Findings that were fixed on the branch, each with a regression test: filename-override policy bypass;
+Findings that were fixed on the branch, each with a regression test: filename-override policy bypass; "clean" shown without an antivirus (now `passed_policy`); inline parts accepted on a declared-only image type; blocked-upload rows unbounded and crowding the listing; PDF junk-prefix / name-escape and zip end-record decoy gaps; more dangerous extensions; upload token in `Debug` output; quota errors on PUT reported as 404;
 upload lease shorter than the route timeout (double completion) and receiver-slot starvation by one
 account; Sent-copy retry demanding a second approval and unbounded queue retention; unbounded work
 in forward/send-draft before approval. See `EVIDENCE.md` for the list and remaining items.

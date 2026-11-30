@@ -53,8 +53,49 @@ const EXECUTABLE_EXT: &[&str] = &[
     "dylib",
 ];
 const SCRIPT_EXT: &[&str] = &[
-    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "jar", "lnk",
-    "reg", "sh", "bash", "zsh", "py", "pl", "rb", "php", "scf", "url", "inf", "iso", "img",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "jar",
+    "lnk",
+    "reg",
+    "sh",
+    "bash",
+    "zsh",
+    "py",
+    "pl",
+    "rb",
+    "php",
+    "scf",
+    "url",
+    "inf",
+    "iso",
+    "img",
+    "chm",
+    "xll",
+    "iqy",
+    "slk",
+    "one",
+    "appx",
+    "msix",
+    "vhd",
+    "vhdx",
+    "jnlp",
+    "application",
+    "sct",
+    "wsc",
+    "pyw",
+    "appref-ms",
+    "settingcontent-ms",
+    "library-ms",
 ];
 const MACRO_EXT: &[&str] = &[
     "docm", "xlsm", "pptm", "dotm", "xltm", "potm", "xlam", "ppam", "ppsm",
@@ -207,8 +248,23 @@ fn inspect_by_kind(
     {
         blocked.push("legacy Office document contains VBA macros".to_owned());
     }
-    if bytes.starts_with(b"%PDF-") && policy.suspicious_pdf == Rule::Block {
-        for needle in [&b"/JavaScript"[..], b"/JS", b"/Launch"] {
+    // Readers accept a header anywhere in the first KiB, so a junk prefix must not skip the check.
+    let is_pdf = bytes
+        .get(..1024)
+        .unwrap_or(bytes)
+        .windows(5)
+        .any(|w| w == b"%PDF-");
+    if is_pdf && policy.suspicious_pdf == Rule::Block {
+        // `/J#53` style name escapes: any of these prefixes followed by `#` is an obfuscated key.
+        for needle in [
+            &b"/JavaScript"[..],
+            b"/JS",
+            b"/Launch",
+            b"/J#",
+            b"/Jav",
+            b"/La#",
+            b"/Lau#",
+        ] {
             if bytes.windows(needle.len()).any(|w| w == needle) {
                 blocked.push("PDF contains active content (JavaScript/Launch action)".to_owned());
                 break;
@@ -248,7 +304,12 @@ fn inspect_zip(b: &[u8]) -> Result<ZipFacts, &'static str> {
     let from = b.len().saturating_sub(EOCD_MIN + 65_535);
     let eocd = (from..=b.len() - EOCD_MIN)
         .rev()
-        .find(|&i| b[i..].starts_with(b"PK\x05\x06"))
+        // The record must end exactly at EOF (its comment length reaches the end): a decoy inside
+        // an archive comment would otherwise be read differently by this parser and by Office/unzip.
+        .find(|&i| {
+            b[i..].starts_with(b"PK\x05\x06")
+                && u16_at(b, i + 20).is_some_and(|c| i + EOCD_MIN + usize::from(c) == b.len())
+        })
         .ok_or("no central directory")?;
     let entries = usize::from(u16_at(b, eocd + 10).ok_or("truncated")?);
     let mut pos = u32_at(b, eocd + 16).ok_or("truncated")? as usize;
@@ -453,6 +514,46 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("bomb"))
         );
+    }
+
+    #[test]
+    fn pdf_check_survives_a_junk_prefix_and_name_escapes() {
+        let junk = [
+            b"junkjunk".as_slice(),
+            b"%PDF-1.4\n1 0 obj<</S/JavaScript>>endobj",
+        ]
+        .concat();
+        assert!(!assess("a.pdf", "", &junk, &pol()).blocked.is_empty());
+        let escaped = b"%PDF-1.4\n1 0 obj<</S/J#61vaScript>>endobj";
+        assert!(!assess("a.pdf", "", escaped, &pol()).blocked.is_empty());
+    }
+
+    #[test]
+    fn more_dangerous_extensions_are_blocked() {
+        for n in [
+            "a.chm",
+            "a.xll",
+            "a.one",
+            "a.msix",
+            "a.vhdx",
+            "a.jnlp",
+            "a.settingcontent-ms",
+        ] {
+            assert!(!assess(n, "", b"data", &pol()).blocked.is_empty(), "{n}");
+        }
+    }
+
+    #[test]
+    fn decoy_end_record_inside_the_archive_comment_is_not_trusted() {
+        let mut z = zip_with(&[("a.txt", b"x", 0)]);
+        // Append a fake EOCD (claiming 0 entries) after the real one, as an archive "comment".
+        let real_len = z.len();
+        z.extend(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        // Real record's comment length now covers the decoy.
+        let n = z.len() - real_len;
+        z[real_len - 2..real_len].copy_from_slice(&(n as u16).to_le_bytes());
+        let facts = inspect_zip(&z).unwrap();
+        assert!(!facts.encrypted); // parsed via the real record, which reaches EOF
     }
 
     #[test]

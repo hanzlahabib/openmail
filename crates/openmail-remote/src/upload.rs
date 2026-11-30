@@ -135,6 +135,11 @@ fn service_error(e: &Error) -> Response {
             "INVALID_INPUT",
             "the upload was rejected (for example, the file is empty)",
         ),
+        ErrorCode::LimitExceeded => error_response(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "STORAGE_QUOTA_EXCEEDED",
+            "this account's attachment storage is full; delete unused attachments or wait for expiry, then retry the same link",
+        ),
         ErrorCode::Internal => internal(),
         _ => not_found(),
     }

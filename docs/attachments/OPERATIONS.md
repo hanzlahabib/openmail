@@ -11,6 +11,8 @@ Directories `0700`, files `0600`; run the service as its own unprivileged user (
 
 ## Configuration (environment; all optional)
 
+`scan.status` values: `clean` (an antivirus engine inspected it), `passed_policy` (static policy only), `blocked`, `pending`.
+
 A bad value is a startup error that names the variable. Empty means unset.
 
 | Variable | Default | Meaning |

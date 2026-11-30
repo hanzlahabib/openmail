@@ -781,3 +781,71 @@ async fn one_account_cannot_hold_several_receiver_slots() {
         "other accounts are unaffected"
     );
 }
+
+#[tokio::test]
+async fn scan_status_never_says_clean_without_an_antivirus() {
+    let f = fixture();
+    let rec = f.svc.ingest(req("work", "a.pdf", PDF)).await.unwrap();
+    assert_eq!(
+        (rec.scan_status.as_str(), rec.av_scanned),
+        ("passed_policy", false)
+    );
+}
+
+#[tokio::test]
+async fn inline_requires_content_detected_as_a_raster_image() {
+    let f = fixture();
+    // Declared PNG, but the bytes are not recognisable as any image: it cannot be inline.
+    let fake = f
+        .svc
+        .ingest(IngestRequest {
+            declared_type: "image/png".into(),
+            ..req("work", "logo.png", b"zzzz not an image")
+        })
+        .await
+        .unwrap();
+    let r = AttachmentRef {
+        id: fake.id,
+        inline: true,
+        content_id: Some("c".into()),
+        ..AttachmentRef::default()
+    };
+    assert_eq!(
+        f.svc.resolve("work", &[r]).unwrap_err().code(),
+        ErrorCode::InvalidInput
+    );
+}
+
+#[tokio::test]
+async fn blocked_uploads_neither_crowd_the_listing_nor_grow_without_bound() {
+    let l = AttachmentLimits {
+        account_max_attachments: 3,
+        ..AttachmentLimits::default()
+    };
+    let f = fixture_with(l, Scanner::BuiltinOnly);
+    let good = f.svc.ingest(req("work", "a.pdf", PDF)).await.unwrap();
+    let mut refused = 0;
+    for i in 0..30 {
+        if f.svc
+            .ingest(req("work", &format!("x{i}.bat"), b"echo"))
+            .await
+            .is_err()
+        {
+            refused += 1;
+        }
+    }
+    assert!(refused > 0, "blocked rows are capped per account");
+    let listed = f.svc.list("work").unwrap();
+    assert_eq!(listed.len(), 1, "blocked files are not listed");
+    assert_eq!(listed[0].id, good.id);
+}
+
+#[test]
+fn upload_ticket_debug_does_not_print_the_token() {
+    let f = fixture();
+    let t = f
+        .svc
+        .create_upload("work", "a", None, None, None, None)
+        .unwrap();
+    assert!(!format!("{t:?}").contains(&t.token));
+}

@@ -287,7 +287,10 @@ async fn upload_returns_metadata_without_echoing_bytes() {
     assert_eq!(v["size_bytes"], PDF.len());
     assert_eq!(v["sha256"], sha(PDF));
     assert_eq!(v["content_type"], "application/pdf");
-    assert_eq!(v["scan"]["status"], "clean");
+    assert_eq!(
+        v["scan"]["status"], "passed_policy",
+        "must not say clean when no antivirus ran"
+    );
     assert_eq!(
         v["scan"]["av_scanned"], false,
         "no AV configured must be said plainly"

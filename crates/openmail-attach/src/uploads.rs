@@ -14,10 +14,18 @@ use crate::service::{
 };
 
 /// Capability returned to whoever created an upload session. The token is the only credential.
-#[derive(Debug)]
 pub struct UploadTicket {
     pub upload: Upload,
     pub token: String,
+}
+
+// Manual Debug: the token is the credential and must not reach logs through `{:?}`.
+impl std::fmt::Debug for UploadTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadTicket")
+            .field("upload", &self.upload.id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A claimed upload slot. Dropping it without `finish_upload`/`abort_upload` leaves the lease to
