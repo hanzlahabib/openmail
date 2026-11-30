@@ -307,6 +307,26 @@ impl AttachmentService {
         Ok(rec)
     }
 
+    /// Runs the same content policy and antivirus as `ingest` on bytes that will not be stored
+    /// (parts of a draft or of a message being forwarded). Never reports "clean" for a scan
+    /// that did not run: `av_scanned` says whether a signature scan actually happened.
+    pub async fn screen(&self, filename: &str, declared_type: &str, bytes: &[u8]) -> Result<ScreenReport> {
+        let name = sanitize_filename(filename);
+        let assessment = assess(&name, declared_type, bytes, &self.policy);
+        if !assessment.blocked.is_empty() {
+            return Ok(ScreenReport { verdict: Verdict::Blocked(assessment.blocked.join("; ")), av_scanned: false });
+        }
+        Ok(match self.scanner.scan(bytes).await {
+            AvOutcome::Clean => ScreenReport { verdict: Verdict::Clean, av_scanned: true },
+            AvOutcome::NotConfigured => ScreenReport { verdict: Verdict::Clean, av_scanned: false },
+            AvOutcome::Infected(sig) => ScreenReport { verdict: Verdict::Blocked(format!("antivirus: {sig}")), av_scanned: true },
+            AvOutcome::Unavailable(why) if self.scanner.fail_closed() => {
+                ScreenReport { verdict: Verdict::Pending(why), av_scanned: false }
+            }
+            AvOutcome::Unavailable(_) => ScreenReport { verdict: Verdict::Clean, av_scanned: false },
+        })
+    }
+
     // ---- lookups ---------------------------------------------------------------------------
 
     /// Registry row visible to `account`. An id on another account is indistinguishable from a
@@ -573,6 +593,33 @@ impl AttachmentService {
     pub async fn health(&self) -> Result<()> {
         self.store.health()?;
         self.scanner.health().await.map_err(|e| Error::new(ErrorCode::ConnectionFailed, format!("antivirus scanner: {e}")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Clean,
+    /// Policy or antivirus refused the content.
+    Blocked(String),
+    /// A scanner is required but did not answer; sending must wait.
+    Pending(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenReport {
+    pub verdict: Verdict,
+    pub av_scanned: bool,
+}
+
+impl ScreenReport {
+    /// One short line for approval screens.
+    pub fn note(&self) -> String {
+        match (&self.verdict, self.av_scanned) {
+            (Verdict::Clean, true) => "clean (policy + antivirus)".to_owned(),
+            (Verdict::Clean, false) => "passed static policy; NOT virus-scanned".to_owned(),
+            (Verdict::Blocked(why), _) => format!("blocked: {why}"),
+            (Verdict::Pending(_), _) => "scan pending".to_owned(),
+        }
     }
 }
 

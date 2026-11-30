@@ -275,6 +275,7 @@ impl MailBackend for FakeBackend {
                     content_type: "application/pdf".into(),
                     size: 12,
                     inline: false,
+                    content_id: None,
                 }]
             } else {
                 vec![]
@@ -358,6 +359,7 @@ impl AttachmentSource for FakeBackend {
                 content_type: "application/pdf".into(),
                 size: u32::try_from(self.attachment_bytes.len()).unwrap(),
                 inline: false,
+                content_id: None,
             },
             bytes: self.attachment_bytes.clone(),
         })

@@ -51,11 +51,20 @@ pub struct Attachment {
     /// `Some(cid)` makes this an inline part referenced as `cid:<cid>` from the HTML body
     /// (no angle brackets). `None` is an ordinary attachment.
     pub content_id: Option<String>,
+    /// Server-computed scan summary shown to the approver (for example "clean, antivirus").
+    /// Advisory display text: deliberately NOT part of `content_hash` and never sent in the mail.
+    pub scan_note: Option<String>,
 }
 
 impl Attachment {
     pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
-        Self { filename: filename.into(), content_type: content_type.into(), data, content_id: None }
+        Self { filename: filename.into(), content_type: content_type.into(), data, content_id: None, scan_note: None }
+    }
+
+    #[must_use]
+    pub fn with_scan_note(mut self, note: impl Into<String>) -> Self {
+        self.scan_note = Some(note.into());
+        self
     }
 
     #[must_use]
@@ -72,6 +81,7 @@ impl Attachment {
             size: self.data.len() as u64,
             sha256: Sha256::digest(&self.data).into(),
             inline: self.content_id.is_some(),
+            scan: self.scan_note.clone(),
         }
     }
 }
@@ -85,6 +95,8 @@ pub struct AttachmentSummary {
     pub size: u64,
     pub sha256: [u8; 32],
     pub inline: bool,
+    /// What the server's scanners concluded; `None` when the part was never screened.
+    pub scan: Option<String>,
 }
 
 // Manual Debug: never print attachment bytes.

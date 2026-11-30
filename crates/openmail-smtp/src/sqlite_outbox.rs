@@ -34,6 +34,16 @@ CREATE TABLE audit (
 CREATE INDEX audit_account_idx ON audit (account, id);
 ";
 
+/// Messages the server accepted but whose Sent-folder copy could not be stored yet. Holding the
+/// exact bytes lets the copy be retried without ever re-submitting the message over SMTP.
+const SENT_COPY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sent_copy_queue (
+  account TEXT NOT NULL, idempotency_key TEXT NOT NULL, raw BLOB NOT NULL,
+  created_unix INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (account, idempotency_key)
+) WITHOUT ROWID;
+";
+
 #[derive(Debug, Clone)]
 pub struct SqliteOutbox {
     conn: Arc<Mutex<Connection>>,
@@ -86,11 +96,47 @@ impl SqliteOutbox {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(internal)?;
         }
+        // Additive and version-independent: databases from before Sent-copy retries gain the table.
+        conn.execute_batch(SENT_COPY_SCHEMA).map_err(internal)?;
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         store.recover_orphans()?;
         Ok(store)
+    }
+
+    /// Remembers an accepted message whose Sent copy failed. Idempotent per key.
+    pub fn queue_sent_copy(&self, account: &AccountId, key: &str, raw: &[u8]) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
+        conn.execute(
+            "INSERT INTO sent_copy_queue (account, idempotency_key, raw, created_unix) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account, idempotency_key) DO UPDATE SET attempts = attempts + 1",
+            params![account.as_str(), key, raw, now().0],
+        )
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// The bytes still waiting to be stored in Sent for this key, if any.
+    pub fn pending_sent_copy(&self, account: &AccountId, key: &str) -> Result<Option<Vec<u8>>> {
+        let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
+        conn.query_row(
+            "SELECT raw FROM sent_copy_queue WHERE account = ?1 AND idempotency_key = ?2",
+            params![account.as_str(), key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(internal)
+    }
+
+    pub fn clear_sent_copy(&self, account: &AccountId, key: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
+        conn.execute(
+            "DELETE FROM sent_copy_queue WHERE account = ?1 AND idempotency_key = ?2",
+            params![account.as_str(), key],
+        )
+        .map_err(internal)?;
+        Ok(())
     }
 
     fn recover_orphans(&self) -> Result<()> {

@@ -354,6 +354,7 @@ fn write_detail(out: &mut impl Write, it: &PendingApproval, now: u64) -> Result<
                 if a.inline { ", inline image" } else { "" }
             )?;
             writeln!(out, "    sha256 {}", a.sha256)?;
+            writeln!(out, "    scan   {}", a.scan.as_deref().map_or_else(|| "not recorded".to_owned(), visible))?;
         }
     }
     writeln!(

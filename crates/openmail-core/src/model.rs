@@ -62,6 +62,9 @@ pub struct AttachmentMeta {
     pub content_type: String,
     pub size: u32,
     pub inline: bool,
+    /// Content-ID without angle brackets, for parts the HTML body references as `cid:`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +138,31 @@ pub struct DraftInput {
     pub html: Option<String>,
     /// When replying: the message being answered (threading headers are derived from it).
     pub in_reply_to: Option<crate::ids::MessageRef>,
+    /// Files stored inside the draft message. The caller decides the complete final list: a draft
+    /// update replaces the old parts with exactly these.
+    #[serde(skip)]
+    pub attachments: Vec<DraftAttachment>,
+}
+
+/// One file inside a draft. `content_id: Some(..)` makes it an inline image (`cid:` reference).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct DraftAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+    pub content_id: Option<String>,
+}
+
+// Manual Debug: never print file contents.
+impl std::fmt::Debug for DraftAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DraftAttachment")
+            .field("filename", &self.filename)
+            .field("content_type", &self.content_type)
+            .field("bytes", &self.data.len())
+            .field("content_id", &self.content_id)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

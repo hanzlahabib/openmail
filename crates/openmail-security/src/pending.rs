@@ -112,6 +112,8 @@ pub struct PendingAttachment {
     pub size: u64,
     pub sha256: String,
     pub inline: bool,
+    /// Scanner verdict recorded by the server; `None` for requests recorded without one.
+    pub scan: Option<String>,
 }
 
 /// Everything a human needs to judge a request. `attachments` is empty for requests recorded
@@ -454,7 +456,7 @@ fn encode_manifest(items: &[openmail_smtp::AttachmentSummary]) -> String {
         .map(|a| {
             serde_json::json!({
                 "filename": a.filename, "content_type": a.content_type, "size": a.size,
-                "sha256": hex(&a.sha256), "inline": a.inline,
+                "sha256": hex(&a.sha256), "inline": a.inline, "scan": a.scan,
             })
         })
         .collect();
@@ -473,6 +475,7 @@ fn decode_manifest(raw: Option<&str>) -> Vec<PendingAttachment> {
                 size: v.get("size")?.as_u64()?,
                 sha256: v.get("sha256")?.as_str()?.to_owned(),
                 inline: v.get("inline")?.as_bool()?,
+                scan: v.get("scan").and_then(|s| s.as_str()).map(str::to_owned),
             })
         })
         .collect()

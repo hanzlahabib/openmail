@@ -221,6 +221,7 @@ impl Outgoing for TestOutgoing {
                     self.sent.lock().unwrap().push(request);
                     Ok(SendOutcome::Sent {
                         message_id: "<sent-1@work.example>".into(),
+                        raw: Vec::new(),
                     })
                 }
                 Behaviour::Uncertain => Err(Error::new(

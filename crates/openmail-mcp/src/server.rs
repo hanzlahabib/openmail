@@ -187,6 +187,9 @@ impl<B: FullBackend> OpenMailServer<B> {
         if granted(|p| p.send) {
             router += Self::send_router();
         }
+        if granted(|p| p.drafts) || granted(|p| p.send) {
+            router += Self::attach_router();
+        }
         router
     }
 

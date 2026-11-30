@@ -8,7 +8,7 @@ use openmail_core::ids::{AccountId, MessageRef, reply_threading};
 use openmail_core::model::{Address, AttachmentData, DraftInput, Folder};
 use openmail_core::{Error, ErrorCode, Result};
 use openmail_smtp::builder::{build_message, generate_message_id};
-use openmail_smtp::request::{SendRequest, SmtpLimits};
+use openmail_smtp::request::{Attachment, SendRequest, SmtpLimits};
 
 use crate::attach::{self, Encoding};
 use crate::backend::ImapBackend;
@@ -76,7 +76,17 @@ fn build_draft(
             (t, _) => t.clone(),
         },
         html: draft.html.clone(),
-        attachments: Vec::new(),
+        attachments: draft
+            .attachments
+            .iter()
+            .map(|a| Attachment {
+                filename: a.filename.clone(),
+                content_type: a.content_type.clone(),
+                data: a.data.clone(),
+                content_id: a.content_id.clone(),
+                scan_note: None,
+            })
+            .collect(),
         in_reply_to,
         references,
     };
