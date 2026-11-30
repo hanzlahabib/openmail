@@ -33,11 +33,13 @@ impl Reply {
     fn json(&self) -> serde_json::Value {
         serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", self.body))
     }
+    /// Case-insensitive name match; the value keeps its case (nonces are case-sensitive).
     fn header(&self, name: &str) -> Option<String> {
-        let prefix = format!("{name}:");
         self.head.lines().find_map(|l| {
-            let l = l.to_ascii_lowercase();
-            l.strip_prefix(&prefix).map(|v| v.trim().to_owned())
+            let (n, v) = l.split_once(':')?;
+            n.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_owned())
         })
     }
 }
@@ -322,7 +324,7 @@ async fn all_responses_carry_security_headers_and_ignore_origin_and_auth() {
             r.header("x-content-type-options").as_deref(),
             Some("nosniff")
         );
-        assert_eq!(r.header("x-frame-options").as_deref(), Some("deny"));
+        assert_eq!(r.header("x-frame-options").as_deref(), Some("DENY"));
     }
 }
 
