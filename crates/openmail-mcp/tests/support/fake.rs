@@ -237,6 +237,20 @@ impl MailBackend for FakeBackend {
         {
             return Ok(m.clone());
         }
+        if r.folder == "Drafts" {
+            // Drafts made through this fake exist only as recorded inputs; a real server returns
+            // them from the Drafts folder, so mirror that with an attachment-free message.
+            let mut s = summary(r.uid, "draft");
+            s.reference = r.clone();
+            return Ok(Message {
+                summary: s,
+                cc: vec![],
+                in_reply_to: None,
+                references: vec![],
+                body: MessageBody { text: None, html_sanitized: None, truncated: false },
+                attachments: vec![],
+            });
+        }
         let s = self
             .messages
             .iter()
