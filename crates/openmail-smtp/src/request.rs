@@ -10,16 +10,25 @@ use crate::approval::ContentHash;
 pub const DEFAULT_MAX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
 /// Default per-attachment cap; keeps one oversized file from eating the whole budget.
 pub const DEFAULT_MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+/// Default ceiling for the fully rendered message (base64 + headers). Checked on the exact bytes
+/// handed to SMTP, so it holds whatever the raw/encoded ratio turns out to be.
+pub const DEFAULT_MAX_ENCODED_BYTES: usize = 25 * 1024 * 1024;
+/// Most attachments one message may carry; bounds MIME work and what a human must review.
+pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 25;
 /// Default recipient cap across To/Cc/Bcc; bounds accidental mass mailing.
 pub const DEFAULT_MAX_RECIPIENTS: usize = 50;
 /// Idempotency keys are stored and logged; bound them.
 pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+/// Content-IDs are embedded in `cid:` URLs and a header; keep them short and plain.
+const MAX_CONTENT_ID_LEN: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmtpLimits {
     pub max_attachment_bytes: usize,
     /// Sum of body text, HTML and all attachment bytes (before MIME encoding).
     pub max_total_bytes: usize,
+    /// Size of the rendered RFC 5322 message (see [`DEFAULT_MAX_ENCODED_BYTES`]).
+    pub max_encoded_bytes: usize,
     pub max_recipients: usize,
 }
 
@@ -28,6 +37,7 @@ impl Default for SmtpLimits {
         Self {
             max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            max_encoded_bytes: DEFAULT_MAX_ENCODED_BYTES,
             max_recipients: DEFAULT_MAX_RECIPIENTS,
         }
     }
@@ -38,6 +48,43 @@ pub struct Attachment {
     pub filename: String,
     pub content_type: String,
     pub data: Vec<u8>,
+    /// `Some(cid)` makes this an inline part referenced as `cid:<cid>` from the HTML body
+    /// (no angle brackets). `None` is an ordinary attachment.
+    pub content_id: Option<String>,
+}
+
+impl Attachment {
+    pub fn new(filename: impl Into<String>, content_type: impl Into<String>, data: Vec<u8>) -> Self {
+        Self { filename: filename.into(), content_type: content_type.into(), data, content_id: None }
+    }
+
+    #[must_use]
+    pub fn inline(mut self, content_id: impl Into<String>) -> Self {
+        self.content_id = Some(content_id.into());
+        self
+    }
+
+    /// What a human reviewing the message is shown about this part.
+    pub fn summary(&self) -> AttachmentSummary {
+        AttachmentSummary {
+            filename: self.filename.clone(),
+            content_type: self.content_type.clone(),
+            size: self.data.len() as u64,
+            sha256: Sha256::digest(&self.data).into(),
+            inline: self.content_id.is_some(),
+        }
+    }
+}
+
+/// Reviewable facts about one attachment. The bytes themselves are bound through
+/// `SendRequest::content_hash`; this is what approval screens display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentSummary {
+    pub filename: String,
+    pub content_type: String,
+    pub size: u64,
+    pub sha256: [u8; 32],
+    pub inline: bool,
 }
 
 // Manual Debug: never print attachment bytes.
@@ -47,6 +94,7 @@ impl std::fmt::Debug for Attachment {
             .field("filename", &self.filename)
             .field("content_type", &self.content_type)
             .field("bytes", &self.data.len())
+            .field("inline", &self.content_id.is_some())
             .finish()
     }
 }
@@ -90,6 +138,10 @@ fn has_ctl(s: &str) -> bool {
 }
 
 impl SendRequest {
+    pub fn attachment_summaries(&self) -> Vec<AttachmentSummary> {
+        self.attachments.iter().map(Attachment::summary).collect()
+    }
+
     pub fn recipient_count(&self) -> usize {
         self.to.len() + self.cc.len() + self.bcc.len()
     }
@@ -133,11 +185,35 @@ impl SendRequest {
                 ));
             }
         }
+        if self.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                format!("more than {MAX_ATTACHMENTS_PER_MESSAGE} attachments"),
+            ));
+        }
         let mut total =
             self.text.as_ref().map_or(0, String::len) + self.html.as_ref().map_or(0, String::len);
+        let mut seen_cids: Vec<&str> = Vec::new();
         for a in &self.attachments {
             if has_ctl(&a.filename) || has_ctl(&a.content_type) || a.filename.is_empty() {
                 return Err(invalid("attachment filename/content type invalid"));
+            }
+            if let Some(cid) = a.content_id.as_deref() {
+                let well_formed = !cid.is_empty()
+                    && cid.len() <= MAX_CONTENT_ID_LEN
+                    && cid.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b));
+                if !well_formed || seen_cids.contains(&cid) {
+                    return Err(invalid("inline content_id is invalid or duplicated"));
+                }
+                // An unreferenced inline part would show up as a stray attachment in some clients.
+                let referenced = self.html.as_deref().is_some_and(|h| h.contains(&format!("cid:{cid}")));
+                if !referenced {
+                    return Err(invalid(format!(
+                        "inline attachment '{}' is not referenced as cid:{cid} in the html body",
+                        a.filename
+                    )));
+                }
+                seen_cids.push(cid);
             }
             if a.data.len() > limits.max_attachment_bytes {
                 return Err(Error::new(
@@ -203,6 +279,9 @@ impl SendRequest {
             field(a.filename.as_bytes());
             field(a.content_type.as_bytes());
             field(Sha256::digest(&a.data).as_slice());
+            // Inline vs attached and the Content-ID change how the recipient sees the part.
+            field(a.content_id.as_deref().map_or(&[0][..], |_| &[1][..]));
+            field(a.content_id.as_deref().unwrap_or("").as_bytes());
         }
         ContentHash::from_digest(h)
     }
@@ -301,11 +380,7 @@ mod tests {
             .collect();
         assert_eq!(r.validate(&l).unwrap_err().code(), ErrorCode::LimitExceeded);
         let mut r = sample();
-        r.attachments.push(Attachment {
-            filename: "a.bin".into(),
-            content_type: "application/octet-stream".into(),
-            data: vec![0; 11],
-        });
+        r.attachments.push(Attachment::new("a.bin", "application/octet-stream", vec![0; 11]));
         let tight = SmtpLimits {
             max_attachment_bytes: 10,
             ..SmtpLimits::default()

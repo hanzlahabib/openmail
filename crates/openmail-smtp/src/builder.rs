@@ -7,7 +7,7 @@ use lettre::message::{Attachment as MimeAttachment, Mailbox, MultiPart, SinglePa
 use openmail_core::model::Address;
 use openmail_core::{Error, ErrorCode, Result};
 
-use crate::request::SendRequest;
+use crate::request::{Attachment, SendRequest};
 
 /// A fully built message plus the envelope to hand to the SMTP session.
 #[derive(Debug)]
@@ -73,6 +73,79 @@ pub fn generate_message_id(account_email: &str) -> Result<String> {
     Ok(format!("<{}@{domain}>", uuid::Uuid::new_v4().simple()))
 }
 
+enum Body {
+    Single(SinglePart),
+    Multi(MultiPart),
+}
+
+fn attachment_part(a: &Attachment) -> Result<SinglePart> {
+    let ct = ContentType::parse(&a.content_type)
+        .map_err(|_| invalid(format!("invalid content type for attachment '{}'", a.filename)))?;
+    Ok(match &a.content_id {
+        Some(cid) => MimeAttachment::new_inline_with_name(cid.clone(), a.filename.clone())
+            .body(a.data.clone(), ct),
+        None => MimeAttachment::new(a.filename.clone()).body(a.data.clone(), ct),
+    })
+}
+
+/// Chooses the MIME hierarchy from the content (RFC 2046 §5.1, RFC 2387); a wrapper is
+/// omitted whenever it would hold a single child:
+///
+/// ```text
+/// multipart/mixed                      only with ordinary attachments
+///   multipart/alternative              only with both text and html
+///     text/plain
+///     multipart/related                only with inline images
+///       text/html
+///       image/*  (Content-ID, Content-Disposition: inline)
+///   attachment…
+/// ```
+fn render_body(request: &SendRequest) -> Result<Body> {
+    let (inline, regular): (Vec<&Attachment>, Vec<&Attachment>) = request
+        .attachments
+        .iter()
+        .partition(|a| a.content_id.is_some());
+    if !inline.is_empty() && request.html.is_none() {
+        return Err(invalid("inline images need an html body"));
+    }
+    let html = match &request.html {
+        Some(h) if inline.is_empty() => Some(Body::Single(SinglePart::html(h.clone()))),
+        Some(h) => {
+            let mut related = MultiPart::related().singlepart(SinglePart::html(h.clone()));
+            for a in &inline {
+                related = related.singlepart(attachment_part(a)?);
+            }
+            Some(Body::Multi(related))
+        }
+        None => None,
+    };
+    let text = request.text.as_ref().map(|t| SinglePart::plain(t.clone()));
+    let main = match (text, html) {
+        (Some(t), Some(h)) => {
+            let alt = MultiPart::alternative().singlepart(t);
+            Body::Multi(match h {
+                Body::Single(s) => alt.singlepart(s),
+                Body::Multi(m) => alt.multipart(m),
+            })
+        }
+        (Some(t), None) => Body::Single(t),
+        (None, Some(h)) => h,
+        (None, None) => return Err(invalid("message needs a text or html body")),
+    };
+    if regular.is_empty() {
+        return Ok(main);
+    }
+    let mixed = MultiPart::mixed();
+    let mut mixed = match main {
+        Body::Single(s) => mixed.singlepart(s),
+        Body::Multi(m) => mixed.multipart(m),
+    };
+    for a in regular {
+        mixed = mixed.singlepart(attachment_part(a)?);
+    }
+    Ok(Body::Multi(mixed))
+}
+
 pub fn build_message(request: &SendRequest, message_id: &str) -> Result<BuiltMessage> {
     let from = mailbox(&request.from)?;
     let mut builder = Message::builder()
@@ -105,34 +178,9 @@ pub fn build_message(request: &SendRequest, message_id: &str) -> Result<BuiltMes
         Envelope::new(Some(from.email.clone()), recipients).map_err(|e| invalid(e.to_string()))?;
     builder = builder.envelope(envelope.clone());
 
-    let message = if request.attachments.is_empty() {
-        match (&request.text, &request.html) {
-            (Some(t), Some(h)) => {
-                builder.multipart(MultiPart::alternative_plain_html(t.clone(), h.clone()))
-            }
-            (Some(t), None) => builder.singlepart(SinglePart::plain(t.clone())),
-            (None, Some(h)) => builder.singlepart(SinglePart::html(h.clone())),
-            (None, None) => return Err(invalid("message needs a text or html body")),
-        }
-    } else {
-        let mut mixed = match (&request.text, &request.html) {
-            (Some(t), Some(h)) => MultiPart::mixed()
-                .multipart(MultiPart::alternative_plain_html(t.clone(), h.clone())),
-            (Some(t), None) => MultiPart::mixed().singlepart(SinglePart::plain(t.clone())),
-            (None, Some(h)) => MultiPart::mixed().singlepart(SinglePart::html(h.clone())),
-            (None, None) => return Err(invalid("message needs a text or html body")),
-        };
-        for a in &request.attachments {
-            let ct = ContentType::parse(&a.content_type).map_err(|_| {
-                invalid(format!(
-                    "invalid content type for attachment '{}'",
-                    a.filename
-                ))
-            })?;
-            mixed =
-                mixed.singlepart(MimeAttachment::new(a.filename.clone()).body(a.data.clone(), ct));
-        }
-        builder.multipart(mixed)
+    let message = match render_body(request)? {
+        Body::Single(p) => builder.singlepart(p),
+        Body::Multi(m) => builder.multipart(m),
     }
     .map_err(|e| invalid(format!("cannot build message: {e}")))?;
 
@@ -147,7 +195,6 @@ pub fn build_message(request: &SendRequest, message_id: &str) -> Result<BuiltMes
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::request::Attachment;
 
     fn base() -> SendRequest {
         SendRequest {
@@ -220,11 +267,7 @@ mod tests {
     #[test]
     fn attachments_produce_mixed() {
         let mut r = base();
-        r.attachments.push(Attachment {
-            filename: "r.pdf".into(),
-            content_type: "application/pdf".into(),
-            data: b"%PDF-1".to_vec(),
-        });
+        r.attachments.push(Attachment::new("r.pdf", "application/pdf", b"%PDF-1".to_vec()));
         let t = text(&build_message(&r, "<a@b.c>").unwrap());
         assert!(t.contains("multipart/mixed") && t.contains("multipart/alternative"));
         assert!(t.contains("application/pdf") && t.contains("r.pdf"));

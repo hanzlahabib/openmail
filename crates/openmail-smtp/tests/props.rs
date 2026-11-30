@@ -26,11 +26,7 @@ fn base() -> SendRequest {
         subject: "Hi".into(),
         text: Some("hello".into()),
         html: Some("<p>hello</p>".into()),
-        attachments: vec![Attachment {
-            filename: "a.txt".into(),
-            content_type: "text/plain".into(),
-            data: b"data".to_vec(),
-        }],
+        attachments: vec![Attachment::new("a.txt", "text/plain", b"data".to_vec())],
         in_reply_to: Some("<a@b.c>".into()),
         references: vec!["<r@b.c>".into()],
     }

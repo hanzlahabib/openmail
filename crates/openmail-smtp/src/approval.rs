@@ -7,7 +7,7 @@ use openmail_core::Result;
 use openmail_core::ids::AccountId;
 use sha2::{Digest, Sha256};
 
-use crate::request::SendRequest;
+use crate::request::{AttachmentSummary, SendRequest};
 
 /// 8 bytes (64 bits) is enough to correlate an audit row with an approval without
 /// storing anything replayable.
@@ -54,6 +54,7 @@ pub struct SendRequestDescriptor {
     subject: String,
     content_hash: ContentHash,
     attachment_sha256: Vec<[u8; 32]>,
+    attachments: Vec<AttachmentSummary>,
 }
 
 impl SendRequestDescriptor {
@@ -74,6 +75,7 @@ impl SendRequestDescriptor {
                 .iter()
                 .map(|a| Sha256::digest(&a.data).into())
                 .collect(),
+            attachments: request.attachment_summaries(),
         }
     }
 
@@ -92,6 +94,10 @@ impl SendRequestDescriptor {
     }
     pub fn attachment_sha256(&self) -> &[[u8; 32]] {
         &self.attachment_sha256
+    }
+    /// Name, type, size, hash and inline flag of each attachment, for approval screens.
+    pub fn attachments(&self) -> &[AttachmentSummary] {
+        &self.attachments
     }
 }
 

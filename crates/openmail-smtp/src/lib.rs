@@ -16,5 +16,5 @@ pub mod sqlite_outbox;
 pub use approval::{ApprovalConsumer, ApprovalProof, ContentHash, SendRequestDescriptor};
 pub use client::{SendOutcome, SmtpClient, SmtpOptions};
 pub use outbox::{AuditEntry, OutboxRecord, OutboxState, OutboxStore, Outcome};
-pub use request::{Attachment, SendRequest, SmtpLimits};
+pub use request::{Attachment, AttachmentSummary, SendRequest, SmtpLimits};
 pub use sqlite_outbox::SqliteOutbox;
