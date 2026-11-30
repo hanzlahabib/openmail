@@ -20,6 +20,7 @@ pub use approval_store::{ApprovalStore, InMemoryApprovalStore, SqliteApprovalSto
 pub use authz::{Action, Authorizer, Principal};
 pub use clock::{Clock, SystemClock};
 pub use pending::{
+    PendingAttachment,
     DEFAULT_TOKEN_TTL, HumanConfirmation, MAX_PENDING_LIVE, PendingApproval, PendingApprovals,
     PendingId, PendingStatus,
 };

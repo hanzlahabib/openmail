@@ -336,13 +336,25 @@ fn write_detail(out: &mut impl Write, it: &PendingApproval, now: u64) -> Result<
         out,
         "  (SHA-256 over body, html, cc/bcc roles, references and attachments)"
     )?;
-    writeln!(
-        out,
-        "Attachments ({}; sha256, names are not recorded):",
-        it.attachment_sha256.len()
-    )?;
-    for a in &it.attachment_sha256 {
-        writeln!(out, "  {a}")?;
+    if it.attachments.is_empty() {
+        writeln!(out, "Attachments ({}):", it.attachment_sha256.len())?;
+        for a in &it.attachment_sha256 {
+            writeln!(out, "  sha256 {a}")?;
+        }
+    } else {
+        let total: u64 = it.attachments.iter().map(|a| a.size).sum();
+        writeln!(out, "Attachments ({}, {} total):", it.attachments.len(), human_bytes(total))?;
+        for a in &it.attachments {
+            writeln!(
+                out,
+                "  {}  [{}, {}{}]",
+                visible(&a.filename),
+                visible(&a.content_type),
+                human_bytes(a.size),
+                if a.inline { ", inline image" } else { "" }
+            )?;
+            writeln!(out, "    sha256 {}", a.sha256)?;
+        }
     }
     writeln!(
         out,
@@ -350,6 +362,18 @@ fn write_detail(out: &mut impl Write, it: &PendingApproval, now: u64) -> Result<
         minutes(it.expires_at.saturating_sub(now))
     )?;
     Ok(())
+}
+
+fn human_bytes(n: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let f = n as f64;
+    if f < KIB {
+        format!("{n} B")
+    } else if f < KIB * KIB {
+        format!("{:.1} KiB", f / KIB)
+    } else {
+        format!("{:.1} MiB", f / (KIB * KIB))
+    }
 }
 
 fn status_label(it: &PendingApproval) -> &'static str {
