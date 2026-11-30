@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use openmail_core::{Error, ErrorCode, Result};
+use openmail_observe::metrics::{Counter, Histogram, Labels};
+use openmail_observe::observer::Observer;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -121,6 +123,7 @@ pub struct AttachmentService {
     limits: AttachmentLimits,
     clock: Clock,
     receivers: Arc<Semaphore>,
+    observer: Observer,
 }
 
 impl std::fmt::Debug for AttachmentService {
@@ -187,7 +190,15 @@ impl AttachmentService {
 
     pub fn with_parts(registry: Registry, store: Arc<dyn BlobStore>, limits: AttachmentLimits, policy: ContentPolicy, scanner: Scanner) -> Self {
         let receivers = Arc::new(Semaphore::new(limits.max_concurrent_uploads.max(1)));
-        Self { registry, store, scanner, policy, limits, clock: system_clock(), receivers }
+        Self { registry, store, scanner, policy, limits, clock: system_clock(), receivers, observer: Observer::noop() }
+    }
+
+    /// Counts stored/rejected/quarantined files and times ingestion (labels: account id, error
+    /// code; never filenames or addresses). Default: no-op.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Observer) -> Self {
+        self.observer = observer;
+        self
     }
 
     /// Test seam: a controllable clock.
@@ -216,7 +227,20 @@ impl AttachmentService {
     // ---- ingestion -------------------------------------------------------------------------
 
     pub async fn ingest(&self, req: IngestRequest) -> Result<Record> {
+        let account = req.account.clone();
         let started = std::time::Instant::now();
+        let result = self.ingest_inner(req, started).await;
+        let labels = Labels::none().account(&account);
+        match &result {
+            Ok(rec) if rec.state == State::Quarantined => self.observer.incr(Counter::AttachmentsQuarantined, &labels),
+            Ok(_) => self.observer.incr(Counter::AttachmentsStored, &labels),
+            Err(e) => self.observer.incr(Counter::AttachmentRejections, &labels.code(&format!("{:?}", e.code()))),
+        }
+        self.observer.observe_since(Histogram::AttachmentIngest, &Labels::none(), started);
+        result
+    }
+
+    async fn ingest_inner(&self, req: IngestRequest, started: std::time::Instant) -> Result<Record> {
         let size = req.bytes.len();
         if size == 0 {
             return Err(Error::new(ErrorCode::InvalidInput, "the file is empty"));
@@ -278,6 +302,7 @@ impl AttachmentService {
                 AvOutcome::Clean => ready(&mut rec, true, None),
                 AvOutcome::NotConfigured => ready(&mut rec, false, None),
                 AvOutcome::Unavailable(why) if self.scanner.fail_closed() => {
+                    self.observer.incr(Counter::AttachmentScanFailures, &Labels::none().account(&rec.account));
                     rec.scan_status = "pending".to_owned();
                     rec.scan_detail = Some(format!("scanner unavailable: {why}"));
                 }
@@ -575,6 +600,7 @@ impl AttachmentService {
         for locator in self.registry.expire_due(now)? {
             self.store.delete(&locator)?;
             report.expired += 1;
+            self.observer.incr(Counter::AttachmentsExpired, &Labels::none());
         }
         let live = self.registry.live_locators()?;
         for (locator, modified) in self.store.list()? {

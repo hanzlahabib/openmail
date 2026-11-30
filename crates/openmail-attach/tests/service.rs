@@ -386,3 +386,24 @@ async fn concurrent_ingests_respect_the_account_quota() {
     assert_eq!(ok, 5);
     assert_eq!(f.svc.usage("work").unwrap().0, 5);
 }
+
+#[tokio::test]
+async fn metrics_count_outcomes_without_leaking_filenames() {
+    use openmail_observe::metrics::{Counter, Histogram, Labels, Metrics};
+    use openmail_observe::observer::Observer;
+    let metrics = Arc::new(Metrics::new());
+    let dir = tempfile::tempdir().unwrap();
+    let svc = AttachmentService::open(dir.path(), AttachmentLimits::default(), ContentPolicy::default(), Scanner::BuiltinOnly)
+        .unwrap()
+        .with_observer(Observer::recording(Arc::clone(&metrics)));
+    svc.ingest(req("work", "secret-contract-name.pdf", PDF)).await.unwrap();
+    svc.ingest(req("work", "bad.pdf", b"MZ\x90\0\x03\0\0\0")).await.unwrap();
+    assert!(svc.ingest(req("work", "e.pdf", b"")).await.is_err());
+    let work = Labels::none().account("work");
+    assert_eq!(metrics.counter_with(Counter::AttachmentsStored, &work), 1);
+    assert_eq!(metrics.counter_with(Counter::AttachmentsQuarantined, &work), 1);
+    assert_eq!(metrics.counter_with(Counter::AttachmentRejections, &work.clone().code("InvalidInput")), 1);
+    assert_eq!(metrics.histogram_totals(Histogram::AttachmentIngest).0, 3);
+    let text = metrics.render_prometheus();
+    assert!(!text.contains("secret-contract-name") && !text.contains("bad.pdf"));
+}

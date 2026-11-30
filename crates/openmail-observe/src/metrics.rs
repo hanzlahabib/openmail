@@ -17,10 +17,16 @@ pub enum Counter {
     SmtpUncertain,
     FailedMailboxScans,
     Retries,
+    AttachmentsStored,
+    AttachmentRejections,
+    AttachmentsQuarantined,
+    AttachmentScanFailures,
+    AttachmentsExpired,
+    SentCopyFailures,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 8] = [
+    pub const ALL: [Counter; 14] = [
         Counter::ImapConnectionFailures,
         Counter::AuthFailures,
         Counter::McpRequestFailures,
@@ -29,6 +35,12 @@ impl Counter {
         Counter::SmtpUncertain,
         Counter::FailedMailboxScans,
         Counter::Retries,
+        Counter::AttachmentsStored,
+        Counter::AttachmentRejections,
+        Counter::AttachmentsQuarantined,
+        Counter::AttachmentScanFailures,
+        Counter::AttachmentsExpired,
+        Counter::SentCopyFailures,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -41,6 +53,12 @@ impl Counter {
             Counter::SmtpUncertain => "smtp_uncertain",
             Counter::FailedMailboxScans => "failed_mailbox_scans",
             Counter::Retries => "retries",
+            Counter::AttachmentsStored => "attachments_stored",
+            Counter::AttachmentRejections => "attachment_rejections",
+            Counter::AttachmentsQuarantined => "attachments_quarantined",
+            Counter::AttachmentScanFailures => "attachment_scan_failures",
+            Counter::AttachmentsExpired => "attachments_expired",
+            Counter::SentCopyFailures => "sent_copy_failures",
         }
     }
 
@@ -54,6 +72,12 @@ impl Counter {
             Counter::SmtpUncertain => "SMTP sends with an uncertain outcome",
             Counter::FailedMailboxScans => "Mailbox scans that failed",
             Counter::Retries => "Operation retries",
+            Counter::AttachmentsStored => "Attachments accepted into private storage",
+            Counter::AttachmentRejections => "Attachment uploads refused (label: error code)",
+            Counter::AttachmentsQuarantined => "Attachments blocked by content policy or antivirus",
+            Counter::AttachmentScanFailures => "Attachment scans that could not complete",
+            Counter::AttachmentsExpired => "Attachments removed by expiry",
+            Counter::SentCopyFailures => "Accepted messages whose Sent-folder copy failed",
         }
     }
 }
@@ -64,13 +88,15 @@ pub enum Histogram {
     SearchLatency,
     ToolLatency,
     BriefDuration,
+    AttachmentIngest,
 }
 
 impl Histogram {
-    pub const ALL: [Histogram; 3] = [
+    pub const ALL: [Histogram; 4] = [
         Histogram::SearchLatency,
         Histogram::ToolLatency,
         Histogram::BriefDuration,
+        Histogram::AttachmentIngest,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -78,6 +104,7 @@ impl Histogram {
             Histogram::SearchLatency => "search_latency_seconds",
             Histogram::ToolLatency => "tool_latency_seconds",
             Histogram::BriefDuration => "brief_duration_seconds",
+            Histogram::AttachmentIngest => "attachment_ingest_seconds",
         }
     }
 

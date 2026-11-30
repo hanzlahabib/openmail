@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 openmail-core.workspace = true
+openmail-observe = { path = "../openmail-observe" }
 base64.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true

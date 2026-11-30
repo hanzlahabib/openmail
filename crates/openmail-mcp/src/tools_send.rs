@@ -9,6 +9,7 @@ use openmail_attach::estimate_encoded_size;
 use openmail_core::ids::{MessageRef, reply_threading};
 use openmail_core::model::{Address, AttachmentMeta, Message};
 use openmail_core::{Error, ErrorCode};
+use openmail_observe::metrics::Counter;
 use openmail_security::{Action, Principal};
 use openmail_smtp::builder::build_message;
 use openmail_smtp::{
@@ -557,6 +558,7 @@ impl<B: FullBackend> OpenMailServer<B> {
             Ok(()) => SentCopy::Saved,
             Err(e) => {
                 tracing::warn!(account = %cfg.id, code = ?e.code, "Sent-folder copy failed");
+                self.observer.incr_account(Counter::SentCopyFailures, cfg.id.as_str());
                 match outgoing.queue_sent_copy(&cfg.id, key, &raw) {
                     Ok(()) => SentCopy::RetryQueued,
                     Err(qe) => {

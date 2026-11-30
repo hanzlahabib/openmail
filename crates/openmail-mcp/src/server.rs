@@ -69,7 +69,7 @@ pub struct OpenMailServer<B: FullBackend> {
     pub(crate) attachments: Option<Arc<AttachmentService>>,
     /// Public HTTPS origin used to build browser/curl upload links (`None`: no HTTP upload).
     pub(crate) upload_base_url: Option<String>,
-    observer: Observer,
+    pub(crate) observer: Observer,
     tool_router: ToolRouter<Self>,
 }
 
