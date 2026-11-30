@@ -2,7 +2,8 @@
 //! the SMTP envelope only; they never appear in any header.
 use lettre::Message;
 use lettre::address::{Address as LettreAddress, Envelope};
-use lettre::message::header::ContentType;
+use lettre::message::Body as MimeBody;
+use lettre::message::header::{ContentTransferEncoding, ContentType};
 use lettre::message::{Attachment as MimeAttachment, Mailbox, MultiPart, SinglePart};
 use openmail_core::model::Address;
 use openmail_core::{Error, ErrorCode, Result};
@@ -81,10 +82,16 @@ enum Body {
 fn attachment_part(a: &Attachment) -> Result<SinglePart> {
     let ct = ContentType::parse(&a.content_type)
         .map_err(|_| invalid(format!("invalid content type for attachment '{}'", a.filename)))?;
+    // Always base64: lettre would send ASCII text such as CSV as `7bit`, and 7bit/8bit text may be
+    // re-wrapped or lose its trailing newline in transit or when an IMAP server serves the part,
+    // so the recipient's file would not hash like the original.
+    let body = MimeBody::new_with_encoding(a.data.clone(), ContentTransferEncoding::Base64)
+        .map_err(|_| invalid(format!("cannot encode attachment '{}'", a.filename)))?;
     Ok(match &a.content_id {
-        Some(cid) => MimeAttachment::new_inline_with_name(cid.clone(), a.filename.clone())
-            .body(a.data.clone(), ct),
-        None => MimeAttachment::new(a.filename.clone()).body(a.data.clone(), ct),
+        Some(cid) => {
+            MimeAttachment::new_inline_with_name(cid.clone(), a.filename.clone()).body(body, ct)
+        }
+        None => MimeAttachment::new(a.filename.clone()).body(body, ct),
     })
 }
 

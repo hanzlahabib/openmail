@@ -199,3 +199,18 @@ fn attachment_free_hash_is_unchanged_from_before_this_feature() {
     assert_eq!(h.len(), 64);
     assert_eq!(h, base().content_hash().to_hex());
 }
+
+#[test]
+fn every_attachment_is_base64_so_text_files_keep_their_exact_bytes() {
+    let mut r = base();
+    // ASCII text with a trailing CRLF: lettre's default would be 7bit, which servers may trim.
+    r.attachments.push(Attachment::new("data.csv", "text/csv", b"name,amount\r\nAcme,500\r\n".to_vec()));
+    r.attachments.push(Attachment::new("notes.txt", "text/plain", b"no trailing newline".to_vec()));
+    let raw = String::from_utf8(render(&r)).unwrap();
+    assert_eq!(raw.matches("Content-Transfer-Encoding: base64").count(), 2, "{raw}");
+    assert!(!raw.contains("Acme,500"), "text must not appear in the clear");
+    let m = MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let parts: Vec<_> = m.attachments().collect();
+    assert_eq!(parts[0].decoded().as_ref(), b"name,amount\r\nAcme,500\r\n");
+    assert_eq!(parts[1].decoded().as_ref(), b"no trailing newline");
+}
