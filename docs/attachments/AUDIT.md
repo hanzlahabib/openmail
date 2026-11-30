@@ -104,7 +104,7 @@ GreenMail harness in `openmail-imap/tests/greenmail` and `openmail-smtp/tests/su
 ## 6. Proposed architecture (implemented)
 
 ```
- base64 tool ─┐                   ┌─ openmail attachments add <file> (local/stdio clients)
+ base64 tool ─┐                   ┌─ openmail-mcp attachments add <file> (operator, on the server host)
  PUT /upload/<token> (HTTPS) ─────┤
  browser page GET /upload/<token> ┘
         │ all three → AttachmentService::ingest
@@ -128,11 +128,11 @@ Decisions:
   area, with sliding expiry on use.
 * **Approval binding** stays `content_hash` (already covers names/types/bytes). What we add is
   *visibility*: the descriptor carries `AttachmentSummary{filename, content_type, size, sha256,
-  inline}` which is persisted (additive column) and printed by `openmail approvals`, plus a
+  inline}` which is persisted (additive column) and printed by `openmail-mcp approvals`, plus a
   scan summary in the pending request.
 * **Upload transport**: streaming `PUT` with a capability token. Not multipart (see rejected).
-* **Local clients (Claude Code, stdio)** have no HTTP listener; they use
-  `openmail attachments add` (runs as the operator on the same host) or base64.
+* **Same-host agents** (Claude Code on the server machine) use the HTTP transport on loopback; the operator CLI is the no-network fallback, via
+  `openmail-mcp attachments add` (runs as the operator on the same host) or base64. (stdio is read-only by design, so write-capable clients use the HTTP transport.)
 * **Scan policy default**: static policy always on; ClamAV (clamd INSTREAM) optional;
   when ClamAV is configured the default is fail-closed. Without ClamAV the manifest says
   `av_scanned: false` — a file is never labelled "clean" by a scan that did not run.
@@ -141,7 +141,7 @@ Decisions:
 
 OpenMail has no management dashboard (CLI + MCP only; `approvals` is a CLI). Phase 9 is therefore
 limited to: a minimal self-contained browser upload page (drag-and-drop, progress, size/name,
-failure retry) and an attachment manifest in `openmail approvals show`. Building a SPA dashboard
+failure retry) and an attachment manifest in `openmail-mcp approvals show`. Building a SPA dashboard
 would be a new product surface and is out of scope.
 
 ## 8. Migration requirements
