@@ -7,6 +7,7 @@ No release has been published yet; everything below is unreleased work in progre
 ## [Unreleased]
 
 ### Added
+- Outgoing attachments (see `docs/attachments/`): new `openmail-attach` crate (SQLite registry, private blob store, content policy, optional ClamAV via clamd, one-time upload sessions, quotas, expiry/GC); MCP tools `mail_upload_attachment`, `mail_create_attachment_upload`, `mail_finalize_attachment_upload`, `mail_list_uploaded_attachments`, `mail_get_attachment_status`, `mail_delete_uploaded_attachment`, `mail_reuse_received_attachment`; `attachments` on `mail_create_draft`, `mail_update_draft`, `mail_prepare_reply`, `mail_send_approved`; forward attachment selection; capability-URL upload route and browser page; `openmail-mcp attachments` operator commands; inline images; attachment manifest (name, type, size, SHA-256, scan) in owner approvals; exact-bytes Sent copy with durable retry.
 - Cargo workspace (Rust 1.100, edition 2024) with crates: `openmail-core`, `openmail-imap`, `openmail-smtp`, `openmail-security`, `openmail-mcp`, `openmail-briefs`, `openmail-cli`, `openmail-oauth`, `openmail-remote`, `openmail-observe`. Several crates are partial; see `docs/ARCHITECTURE.md` for per-crate status.
 - Core domain models, TOML config validation (accounts default to read-only), append-only error codes and `MessageRef`.
 - `openmail-mcp` CLI command surface (clap): init, doctor, accounts, serve, brief.
@@ -15,5 +16,10 @@ No release has been published yet; everything below is unreleased work in progre
 - CI workflows: fmt, clippy, cross-OS tests, MSRV, cargo-deny, cargo-audit, docs; Dependabot.
 - Contributor documentation, issue and pull request templates, Code of Conduct.
 
+### Fixed
+- Updating a draft through OpenMail no longer silently drops attachments it already held.
+- Attachments are always base64-encoded; ASCII text parts (CSV) could previously lose a trailing newline in transit.
+
 ### Security
+- Attachment content is bound into the approval hash (name, type, SHA-256, inline flag); a swapped, renamed, added or removed file invalidates the approval. Files are re-hashed at send time.
 - Accounts are read-only by default; sends are designed to require explicit approval. Not yet independently audited.
