@@ -1,0 +1,29 @@
+[package]
+name = "openmail-attach"
+description = "OpenMail MCP: outgoing attachment registry, private blob storage, validation and scanning"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openmail-core.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["fs", "net", "io-util", "time", "rt"] }
+tracing.workspace = true
+# Content sniffing (magic bytes); no I/O, no unsafe.
+infer = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+sha2.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

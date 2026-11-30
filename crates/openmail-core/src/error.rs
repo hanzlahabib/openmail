@@ -29,6 +29,17 @@ pub enum ErrorCode {
     /// secret file or keyring entry). Distinct from `AuthFailed`, where the mail server rejected a
     /// credential that was supplied.
     CredentialMissing,
+    /// No attachment with this id is visible to the caller. Also the answer for an id that exists
+    /// on an account the caller may not use, so ids cannot be probed.
+    AttachmentNotFound,
+    AttachmentTooLarge,
+    /// The attachment has not finished (or could not complete) scanning; sending is blocked.
+    AttachmentScanPending,
+    AttachmentQuarantined,
+    AttachmentExpired,
+    AttachmentChecksumMismatch,
+    /// The rendered message exceeds the configured or server-advertised size limit.
+    MessageTooLarge,
 }
 
 /// Errors never carry secrets or message bodies in their `Display` output.

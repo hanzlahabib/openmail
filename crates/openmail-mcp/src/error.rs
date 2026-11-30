@@ -62,7 +62,14 @@ fn fixed_message(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ApprovalInvalid
         | ErrorCode::StaleReference
         | ErrorCode::RateLimited
-        | ErrorCode::InvalidInput => return None,
+        | ErrorCode::InvalidInput
+        | ErrorCode::AttachmentNotFound
+        | ErrorCode::AttachmentTooLarge
+        | ErrorCode::AttachmentScanPending
+        | ErrorCode::AttachmentQuarantined
+        | ErrorCode::AttachmentExpired
+        | ErrorCode::AttachmentChecksumMismatch
+        | ErrorCode::MessageTooLarge => return None,
     })
 }
 

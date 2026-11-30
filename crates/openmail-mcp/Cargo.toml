@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+openmail-attach.workspace = true
 openmail-briefs.workspace = true
 openmail-core.workspace = true
 openmail-observe = { path = "../openmail-observe" }
