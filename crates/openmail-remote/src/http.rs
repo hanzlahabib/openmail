@@ -79,6 +79,10 @@ pub struct HttpConfig {
     /// server's metadata, registration, authorize and token endpoints). They bring their own
     /// body limits and are covered by the same per-client rate limit as the probes.
     pub public_routes: Option<Router>,
+    /// Capability-URL upload routes (`/upload/{token}`). Merged like `public_routes` (inside the
+    /// per-IP rate limiter, outside bearer auth and Origin checks: the token is the credential)
+    /// but without the short request timeout; the upload router applies its own long one.
+    pub upload_routes: Option<Router>,
 }
 
 impl HttpConfig {
@@ -95,6 +99,7 @@ impl HttpConfig {
             rate_burst: DEFAULT_RATE_BURST,
             trusted_proxies: Vec::new(),
             public_routes: None,
+            upload_routes: None,
         }
     }
 
@@ -335,6 +340,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
 pub fn router(config: HttpConfig, mcp: Router, readiness: Readiness) -> Result<Router, HttpError> {
     config.validate()?;
     let public_routes = config.public_routes.clone();
+    let upload_routes = config.upload_routes.clone();
     let state: AppState = Arc::new(Shared {
         limiter: RateLimiter::new(config.rate_per_sec, config.rate_burst),
         readiness,
@@ -367,6 +373,9 @@ pub fn router(config: HttpConfig, mcp: Router, readiness: Readiness) -> Result<R
             StatusCode::REQUEST_TIMEOUT,
             state.config.request_timeout,
         )));
+    }
+    if let Some(upload) = upload_routes {
+        app = app.merge(upload);
     }
     Ok(app
         // Outermost so unauthenticated floods are throttled before auth work.

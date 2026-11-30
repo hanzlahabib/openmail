@@ -1,6 +1,8 @@
 mod account_store;
 mod accounts;
 mod approvals;
+mod attach_wiring;
+mod attachments_cmd;
 mod brief_cmd;
 mod cli;
 mod doctor;
@@ -48,6 +50,10 @@ fn main() -> ExitCode {
         Command::Approvals(mut args) => {
             args.config = config;
             approvals::run(args)
+        }
+        Command::Attachments(mut args) => {
+            args.config = config;
+            attachments_cmd::run(args)
         }
         Command::Oauth(args) => oauth_cmd::run(args),
     };
