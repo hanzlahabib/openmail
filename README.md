@@ -178,6 +178,19 @@ load is not verified yet ([docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.m
 It requires `OPENMAIL_HTTP_TLS_CERT`, `OPENMAIL_HTTP_TLS_KEY` and `OPENMAIL_HTTP_AUTH_TOKEN_FILE` (or the JWT variables);
 paths only, secrets are never accepted as flags, and there is no override. **[available]**
 
+## Who hosts what
+
+OpenMail is self-hosted: there is no shared or hosted OpenMail service. Every user runs their own server, with their own
+mailboxes, credentials and approval rules; nothing is sent to the project or to anyone else.
+
+| Client | Where OpenMail runs | Needs a public URL? |
+|---|---|---|
+| Claude Desktop, Cursor and other local MCP clients | On your own computer (stdio) | No |
+| ChatGPT and other web clients | On a server you control (a VPS, or your computer behind a tunnel such as Cloudflare Tunnel) | Yes, an HTTPS URL such as `https://mail.example.com/mcp` |
+
+For a web client, run the HTTP transport (see above) behind your own domain and add that URL as a custom MCP connector
+in the client. Use your own domain, TLS certificate and auth token or OAuth login; there is nothing to register with the project.
+
 ## ChatGPT
 
 Setup notes and the local verification record are in `integrations/chatgpt`. Not tested against a live ChatGPT account.

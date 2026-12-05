@@ -5,6 +5,39 @@ Date: 2026-11-19. Build: `openmail-mcp 0.1.0` (branch `integration`, debug build
 account). Nothing is published to any directory. ChatGPT-native scheduling is not relied on.
 This file records only what was run locally with generic MCP clients.
 
+This historical run predates built-in OAuth. See the [connection guide](README.md) for current setup.
+
+## Public OAuth smoke test (2026-11-20)
+
+Observed over public HTTPS without credentials. The deployment origin is represented by
+`$OPENMAIL_PUBLIC_URL`. Responses below show selected fields.
+
+| Request | HTTP | Observed response |
+|---|---:|---|
+| GET `/.well-known/oauth-protected-resource` | 200 | Resource `$OPENMAIL_PUBLIC_URL/mcp`, issuer list `[$OPENMAIL_PUBLIC_URL]`, scope `mail:read`, bearer method `header`. |
+| GET `/.well-known/oauth-authorization-server` | 200 | Issuer `$OPENMAIL_PUBLIC_URL`, endpoints `/authorize`, `/token`, `/register`, and `/jwks.json` at that origin. PKCE `S256`, authorization response issuer supported, grants `authorization_code` and `refresh_token`, response type `code`, token endpoint auth `none`, scope `mail:read`. |
+| GET `/jwks.json` | 200 | One EC signing key, `P-256`, `ES256`, use `sig`. |
+| POST `/mcp` without a token | 401 | `WWW-Authenticate: Bearer resource_metadata="$OPENMAIL_PUBLIC_URL/.well-known/oauth-protected-resource"`. |
+| POST `/register` | 201 | Echoed `https://chatgpt.com/connector_platform_oauth_redirect` and `token_endpoint_auth_method: none`. Created one public test client. Client identifier omitted. |
+
+After the owner completed reconnection, ChatGPT showed a primary OAuth account. Refreshing
+the plugin tools and opening its details showed the expected 16 tool names under Read.
+That reflects the deployed build. The local source now marks `brief_generate` as state-changing
+because it persists brief data. Refresh again after deploying the updated build.
+Authenticated IMAP reads and the original conversation's linked-account error are **UNVERIFIED**.
+
+## OpenAI requirements checked (2026-11-20)
+
+| Area | Current requirement and verification |
+|---|---|
+| Connection | Public HTTPS Streamable HTTP or an eligible Secure MCP Tunnel for private testing. Manage custom servers in ChatGPT Plugins. Workspace entitlement and permissions are **UNVERIFIED** for the owner. [Connect and test](https://developers.openai.com/plugins/deploy/connect-chatgpt) |
+| OAuth | Protected-resource metadata and challenge, authorization-server discovery, authorization code with PKCE S256, and validation of issuer, audience, expiry and scopes. Preserve `resource` through the OAuth flow and bind the token audience. DCR is supported alongside CIMD and preconfigured clients. Discovery and DCR verified above. [Authentication](https://developers.openai.com/plugins/build/auth) |
+| Callback | Use the exact URI in the connection management page. RFC 9207 issuer identification uses the stable callback checked above. Otherwise ChatGPT uses `https://chatgpt.com/connector/oauth/{callback_id}`. Actual browser redirect and returned `iss` are **UNVERIFIED**. [Authentication](https://developers.openai.com/plugins/build/auth#redirect-url) |
+| Tool annotations | For public review, declare accurate `readOnlyHint`, `destructiveHint`, and `openWorldHint`. Check actual tool behavior and scanned annotations, including any persistence or external provider calls from brief generation. Live annotations are **UNVERIFIED**. [MCP review](https://developers.openai.com/plugins/deploy/app-review) |
+| Data and scheduling | Owner plan-specific data terms and scheduled use of a custom MCP server are **UNVERIFIED**. |
+
+## Historical local verification (2026-11-19)
+
 ## Rig
 - GreenMail via `scripts/test-infra.sh up` (alice/bob, seeded). GreenMail's IMAPS uses its own cert
   and the client has no insecure-TLS option, so a ~20-line Python TLS proxy (private test CA,
@@ -62,30 +95,3 @@ Expired / wrong-audience JWT rejection is unit-tested in `openmail-remote/src/au
 2. The `401` challenge carries `resource_metadata` but no `scope` parameter.
 3. Nothing was verified for: OAuth authorization-code flow, dynamic client registration / CIMD,
    token refresh/revocation, a real IdP, a public hostname/proxy, `/mcp` behind Caddy/nginx.
-
-## Official OpenAI documentation re-check (fetched 2026-11-19)
-Sources: <https://developers.openai.com/apps-sdk/build/auth>, <https://developers.openai.com/api/docs/guides/developer-mode>,
-<https://developers.openai.com/apps-sdk/deploy/connect-chatgpt> (all HTTP 200). The Help Center article
-<https://help.openai.com/en/articles/12584461-developer-mode-apps-and-full-mcp-connectors-in-chatgpt-beta> returned **403**, so plan/role availability is UNVERIFIED.
-
-| Claim | Status |
-|---|---|
-| Self-hosted remote MCP reachable via public HTTPS (or OpenAI "Secure MCP Tunnel"); Streamable HTTP "typically at `/mcp`"; docs also list SSE | Confirmed (connect-chatgpt, developer-mode) |
-| Auth choices in the add-server UI: OAuth, No authentication, OAuth or no authentication | Confirmed |
-| ChatGPT **cannot present custom API keys / static bearer tokens**, mTLS of your own, or machine-to-machine grants | Confirmed (auth page). **OpenMail's static-bearer mode therefore cannot be used from ChatGPT.** |
-| OAuth 2.1 per MCP authorization spec, RFC 9728 metadata (or the `WWW-Authenticate` URL), PKCE `S256`, `resource` parameter copied into token audience, issuer/audience/expiry/scope validation per request | Confirmed |
-| Client registration: CIMD preferred, DCR still supported, or pre-registered static client id/secret | Confirmed. OpenMail ships **no authorization server**: the IdP must provide one of these. |
-| AS must publish `/.well-known/oauth-authorization-server` or `openid-configuration`, include `S256`; RFC 9207 `iss` in authorization responses | Confirmed (IdP duty, not OpenMail's) |
-| Redirect URI: `https://chatgpt.com/connector_platform_oauth_redirect` (stable, when RFC 9207 is met) else `https://chatgpt.com/connector/oauth/{callback_id}`; copy the exact one shown in ChatGPT | Confirmed; allowlist at the IdP |
-| Tool-level linking UI needs `securitySchemes` tool metadata and `_meta["mcp/www_authenticate"]` in tool errors | Documented by OpenAI; **OpenMail does not emit either** (not needed for connector-level OAuth, but ChatGPT will not show per-tool linking UI) |
-| Tools without `readOnlyHint` are treated as write actions and need confirmation | Confirmed; all current OpenMail tools set `readOnlyHint: true` |
-| ChatGPT presents an OpenAI-managed mTLS client cert and publishes egress IP ranges | Documented; OpenMail does not check it (no mTLS) |
-| Plans/roles allowed to add custom MCP servers; Plus availability | UNVERIFIED (help article 403; docs only say workspace permissions and Lockdown apply, web only) |
-| Data retention / training terms for tool output | UNVERIFIED (not stated on fetched pages) |
-| Scheduled ChatGPT tasks calling custom MCP tools | UNVERIFIED, not relied on |
-| Docs now call custom servers "plugins" (chatgpt.com/plugins) | As reported by fetched pages; UI wording may differ per plan |
-
-## Conclusion
-The HTTP edge behaves as designed against two generic MCP clients, with real IMAP behind it.
-Whether ChatGPT can use it depends on an external OAuth authorization server (OpenMail provides
-none and its static token mode is incompatible with ChatGPT). Real ChatGPT connection: **not tested**.

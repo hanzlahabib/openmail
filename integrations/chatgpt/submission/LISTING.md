@@ -21,7 +21,9 @@ messages, show threads and attachments metadata, and produce a heuristic daily b
 mail awaiting a reply). It is read-only in this deployment: it cannot send, delete, move or draft. Mail text
 is returned as untrusted data. You run the server yourself; nothing goes to the OpenMail authors.
 
-## Tools exposed with `mail:read` (all `readOnlyHint: true`)
+## Expected tools with mail:read
+
+Expected: 16 tools, with `readOnlyHint: true` on 15 and `false` on `brief_generate` because it saves OpenMail state. Live authenticated discovery is UNVERIFIED.
 `mail_list_accounts`, `mail_test_connection`, `mail_list_folders`, `mail_get_folder_status`, `mail_list_messages`,
 `mail_search_messages`, `mail_get_message`, `mail_get_headers`, `mail_get_thread`, `mail_list_attachments`,
 `mail_get_attachment`, `brief_generate`, `brief_get_latest`, `brief_list_action_items`, `brief_get_followups`,
@@ -35,6 +37,6 @@ permissions per account; keep them off for ChatGPT.
 
 ## Fit for the public directory
 OpenMail is a self-hosted, single-owner server: each person runs their own and signs in with their own
-password. A shared multi-tenant listing does not match that model, so the supported distribution is a
-**custom connector** (developer mode) pointing at your own server. A directory listing would need a hosted
-multi-user service with per-user mailboxes and a data-processing agreement, which does not exist.
+password. The supported route is a private custom MCP plugin pointing at the owner's server.
+Public distribution would need a deployable access model for directory users, reviewer access to a
+dedicated sample deployment, and the materials in [CHECKLIST.md](CHECKLIST.md).
