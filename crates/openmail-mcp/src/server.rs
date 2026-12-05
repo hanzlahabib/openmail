@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use openmail_attach::AttachmentService;
 use openmail_briefs::engine::BriefEngine;
 use openmail_core::config::{AccountConfig, Config, Limits, Permissions};
 use openmail_core::ids::{AccountId, MessageRef};
@@ -65,7 +66,10 @@ pub struct OpenMailServer<B: FullBackend> {
     limiter: Arc<RateLimiter<SystemClock>>,
     pub(crate) outgoing: Option<Arc<dyn Outgoing>>,
     pub(crate) briefs: Option<Arc<BriefEngine<B>>>,
-    observer: Observer,
+    pub(crate) attachments: Option<Arc<AttachmentService>>,
+    /// Public HTTPS origin used to build browser/curl upload links (`None`: no HTTP upload).
+    pub(crate) upload_base_url: Option<String>,
+    pub(crate) observer: Observer,
     tool_router: ToolRouter<Self>,
 }
 
@@ -80,6 +84,8 @@ impl<B: FullBackend> Clone for OpenMailServer<B> {
             limiter: Arc::clone(&self.limiter),
             outgoing: self.outgoing.clone(),
             briefs: self.briefs.clone(),
+            attachments: self.attachments.clone(),
+            upload_base_url: self.upload_base_url.clone(),
             observer: self.observer.clone(),
             tool_router: self.tool_router.clone(),
         }
@@ -154,6 +160,8 @@ impl<B: FullBackend> OpenMailServer<B> {
             )),
             outgoing: None,
             briefs: None,
+            attachments: None,
+            upload_base_url: None,
             observer: Observer::noop(),
             tool_router,
         }
@@ -179,6 +187,9 @@ impl<B: FullBackend> OpenMailServer<B> {
         if granted(|p| p.send) {
             router += Self::send_router();
         }
+        if granted(|p| p.drafts) || granted(|p| p.send) {
+            router += Self::attach_router();
+        }
         router
     }
 
@@ -187,6 +198,20 @@ impl<B: FullBackend> OpenMailServer<B> {
     #[must_use]
     pub fn with_outgoing(mut self, outgoing: Arc<dyn Outgoing>) -> Self {
         self.outgoing = Some(outgoing);
+        self
+    }
+
+    /// Enable outgoing attachments. `upload_base_url` is the public origin of the HTTP upload
+    /// route (for example `https://mail.example.com`); without it the upload-link tool answers
+    /// `UNSUPPORTED` and clients use base64 or the operator CLI instead.
+    #[must_use]
+    pub fn with_attachments(
+        mut self,
+        service: Arc<AttachmentService>,
+        upload_base_url: Option<String>,
+    ) -> Self {
+        self.attachments = Some(service);
+        self.upload_base_url = upload_base_url.map(|u| u.trim_end_matches('/').to_owned());
         self
     }
 

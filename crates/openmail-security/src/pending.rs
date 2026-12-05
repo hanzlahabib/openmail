@@ -31,6 +31,9 @@ use crate::clock::Clock;
 pub const DEFAULT_TOKEN_TTL: Duration = MAX_APPROVAL_TTL;
 /// How long an ungranted request waits for a human before it disappears.
 const PENDING_REQUEST_TTL_SECS: u64 = 3_600;
+/// Hard cap on live (unexpired, undecided) requests so a misbehaving client cannot
+/// fill the queue unboundedly. Identical re-requests still reuse an existing id.
+pub const MAX_PENDING_LIVE: usize = 256;
 /// Bytes of randomness in a short id: 32 bits is plenty for a human-typed
 /// confirmation within a queue that expires in an hour; it is not a secret.
 const PENDING_ID_BYTES: usize = 4;
@@ -100,8 +103,21 @@ impl PendingStatus {
     }
 }
 
-/// Everything a human needs to judge a request. Attachment filenames are not
-/// part of the SMTP descriptor, so only their content hashes are shown.
+/// One attachment as shown to the person approving: what it is called, what it claims to be and
+/// how big it is. The bytes are bound by `content_hash`; this is for human review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttachment {
+    pub filename: String,
+    pub content_type: String,
+    pub size: u64,
+    pub sha256: String,
+    pub inline: bool,
+    /// Scanner verdict recorded by the server; `None` for requests recorded without one.
+    pub scan: Option<String>,
+}
+
+/// Everything a human needs to judge a request. `attachments` is empty for requests recorded
+/// before manifests existed; `attachment_sha256` is always filled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApproval {
     pub id: PendingId,
@@ -112,6 +128,7 @@ pub struct PendingApproval {
     /// Hex SHA-256 over body, html, cc/bcc roles, references and attachments.
     pub content_hash: String,
     pub attachment_sha256: Vec<String>,
+    pub attachments: Vec<PendingAttachment>,
     pub created_at: u64,
     pub expires_at: u64,
     pub status: PendingStatus,
@@ -202,6 +219,7 @@ impl<C: Clock + Clone> PendingApprovals<C> {
                 ON pending_approvals (principal, binding) WHERE status = 'pending';",
         )
         .map_err(db)?;
+        ensure_manifest_column(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             issuer: ApprovalIssuer::new(store, clock.clone()),
@@ -256,14 +274,34 @@ impl<C: Clock + Clone> PendingApprovals<C> {
         if let Some(id) = existing {
             return PendingId::parse(&id);
         }
+        // Drop expired live rows first so the cap tracks only actionable requests.
+        tx.execute(
+            "DELETE FROM pending_approvals WHERE status = 'pending' AND expires_at <= ?1",
+            params![now_i],
+        )
+        .map_err(db)?;
         // Expired twin would violate the live-binding unique index; it can never be granted.
         tx.execute(
             "DELETE FROM pending_approvals WHERE principal = ?1 AND binding = ?2 AND status = 'pending'",
             params![principal, &binding[..]],
         )
         .map_err(db)?;
+        let live: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pending_approvals WHERE status = 'pending' AND expires_at > ?1",
+                params![now_i],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if live as usize >= MAX_PENDING_LIVE {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                "too many pending approval requests; grant or deny some first",
+            ));
+        }
 
         let recipients = intent.recipients().join("\n");
+        let manifest = encode_manifest(descriptor.attachments());
         let attachments: Vec<u8> = intent
             .attachment_sha256()
             .iter()
@@ -278,8 +316,8 @@ impl<C: Clock + Clone> PendingApprovals<C> {
                 .execute(
                     "INSERT OR IGNORE INTO pending_approvals
                  (id, principal, account, binding, recipients, subject, content_hash,
-                  attachments, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                  attachments, created_at, expires_at, manifest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         id,
                         principal,
@@ -290,7 +328,8 @@ impl<C: Clock + Clone> PendingApprovals<C> {
                         &intent.body_sha256().0[..],
                         attachments,
                         now_i,
-                        exp_i
+                        exp_i,
+                        manifest
                     ],
                 )
                 .map_err(db)?;
@@ -398,8 +437,53 @@ impl<C: Clock + Clone> PendingApprovals<C> {
     }
 }
 
+/// Additive migration: databases created before attachment manifests lack the column.
+fn ensure_manifest_column(conn: &Connection) -> Result<()> {
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('pending_approvals') WHERE name = 'manifest'")
+        .and_then(|mut s| s.exists([]))
+        .map_err(db)?;
+    if !has {
+        conn.execute("ALTER TABLE pending_approvals ADD COLUMN manifest TEXT", [])
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
+fn encode_manifest(items: &[openmail_smtp::AttachmentSummary]) -> String {
+    let list: Vec<serde_json::Value> = items
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "filename": a.filename, "content_type": a.content_type, "size": a.size,
+                "sha256": hex(&a.sha256), "inline": a.inline, "scan": a.scan,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+fn decode_manifest(raw: Option<&str>) -> Vec<PendingAttachment> {
+    let Some(serde_json::Value::Array(list)) = raw.and_then(|r| serde_json::from_str(r).ok())
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|v| {
+            Some(PendingAttachment {
+                filename: v.get("filename")?.as_str()?.to_owned(),
+                content_type: v.get("content_type")?.as_str()?.to_owned(),
+                size: v.get("size")?.as_u64()?,
+                sha256: v.get("sha256")?.as_str()?.to_owned(),
+                inline: v.get("inline")?.as_bool()?,
+                scan: v.get("scan").and_then(|s| s.as_str()).map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 const SELECT_ROW: &str = "SELECT id, principal, account, binding, recipients, subject, \
-     content_hash, attachments, created_at, expires_at, status FROM pending_approvals";
+     content_hash, attachments, created_at, expires_at, status, manifest FROM pending_approvals";
 
 struct Row {
     id: String,
@@ -413,6 +497,7 @@ struct Row {
     created_at: i64,
     expires_at: i64,
     status: String,
+    manifest: Option<String>,
 }
 
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -434,6 +519,7 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         created_at: r.get(8)?,
         expires_at: r.get(9)?,
         status: r.get(10)?,
+        manifest: r.get(11)?,
     })
 }
 
@@ -475,6 +561,7 @@ impl Row {
             recipients: self.recipients.split('\n').map(str::to_owned).collect(),
             content_hash: hex(&self.content_hash),
             attachment_sha256: self.atts()?.iter().map(|d| hex(&d.0)).collect(),
+            attachments: decode_manifest(self.manifest.as_deref()),
             created_at: to_u64(self.created_at),
             expires_at: to_u64(self.expires_at),
             status: PendingStatus::from_db(&self.status)?,

@@ -44,8 +44,9 @@ pub struct SmtpOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcome {
-    /// The server accepted the message in this call.
-    Sent { message_id: String },
+    /// The server accepted the message in this call. `raw` is the exact RFC 5322 text that was
+    /// submitted, so the Sent-folder copy can be byte-identical (same Date and MIME boundaries).
+    Sent { message_id: String, raw: Vec<u8> },
     /// The key was already accepted earlier; nothing was sent.
     AlreadyAccepted { message_id: String },
 }
@@ -83,6 +84,11 @@ fn map_pre_data(e: &lettre::transport::smtp::Error, what: &str) -> Error {
                 ErrorCode::InvalidInput,
                 format!("recipient rejected by server (SMTP {code})"),
             ),
+            // RFC 1870/5321: 552 at MAIL FROM (or after DATA) means the size exceeds a server limit.
+            "sender" if is_size_rejection(&code.to_string()) => coded(
+                ErrorCode::MessageTooLarge,
+                format!("the mail server rejected the message size (SMTP {code})"),
+            ),
             _ => coded(
                 ErrorCode::ConnectionFailed,
                 format!("server refused {what} (SMTP {code})"),
@@ -99,6 +105,10 @@ fn map_pre_data(e: &lettre::transport::smtp::Error, what: &str) -> Error {
         ErrorCode::ConnectionFailed,
         format!("connection failed during {what}"),
     )
+}
+
+fn is_size_rejection(code: &str) -> bool {
+    code == "552"
 }
 
 fn timed_out(what: &str) -> Error {
@@ -164,6 +174,17 @@ impl<O: OutboxStore, S: SecretSource> SmtpClient<O, S> {
 
         let message_id = generate_message_id(&account.email)?;
         let built = build_message(&request, &message_id)?;
+        // Before the outbox row exists: an oversized message is a definite not-sent, free to fix.
+        if built.raw.len() > self.options.limits.max_encoded_bytes {
+            return Err(coded(
+                ErrorCode::MessageTooLarge,
+                format!(
+                    "the encoded message is {} bytes; the limit is {} bytes",
+                    built.raw.len(),
+                    self.options.limits.max_encoded_bytes
+                ),
+            ));
+        }
         let attempt = NewAttempt {
             account: account.id.clone(),
             idempotency_key: request.idempotency_key.clone(),
@@ -219,6 +240,7 @@ impl<O: OutboxStore, S: SecretSource> SmtpClient<O, S> {
         match result {
             Ok(()) => Ok(SendOutcome::Sent {
                 message_id: record.message_id,
+                raw: built.raw,
             }),
             Err(DeliveryError::NotSent(e)) => Err(e),
             Err(DeliveryError::Uncertain(e)) => Err(coded(
@@ -436,8 +458,15 @@ async fn send_data(
     raw: &[u8],
 ) -> std::result::Result<(), DeliveryError> {
     let verdict = |e: lettre::transport::smtp::Error| {
+        let too_large = e
+            .status()
+            .is_some_and(|c| is_size_rejection(&c.to_string()));
         let err = coded(
-            ErrorCode::ConnectionFailed,
+            if too_large {
+                ErrorCode::MessageTooLarge
+            } else {
+                ErrorCode::ConnectionFailed
+            },
             format!(
                 "server refused message{}",
                 e.status()

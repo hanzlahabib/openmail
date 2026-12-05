@@ -9,8 +9,8 @@ Status legend: **[built]** exists today, **[planned]** documented intent only. D
 |---|---|---|
 | Config (TOML, no secrets) | `$XDG_CONFIG_HOME/openmail-mcp/config.toml` or `--config`/`OPENMAIL_CONFIG` | [built] |
 | Brief store (SQLite: cursors, briefs, runs, delivery state) | `briefs.db` (`openmail-briefs`) | [built] |
-| Send outbox / idempotency / audit records | `openmail-smtp` | [planned] (not yet persisted) |
-| Send approvals | `openmail-security` | [planned] (not yet persisted) |
+| Send outbox / idempotency / audit records | SQLite via `openmail-smtp` (`outbox` + audit tables; path under the state dir) | [built] |
+| Send approvals (pending queue + consumed tokens) | SQLite via `openmail-security` (same file the CLI `approvals` commands use; mode 0600) | [built] |
 | Secrets | env vars / OS keyring, referenced by `CredentialRef` | [built] |
 | Mail itself | your mail provider (OpenMail keeps no mailbox copy) | n/a |
 
@@ -23,8 +23,8 @@ Status legend: **[built]** exists today, **[planned]** documented intent only. D
 3. **Secrets**: back up the secret manager / env file separately and encrypted; never alongside config.
 4. Test restore on a scratch directory: `sqlite3 restored.db "PRAGMA integrity_check;"` must print `ok`.
 
-Backups are manual today; scheduled backups are **[planned]**. Outbox/approval stores will be added to this
-list when they exist.
+Backups are manual today; scheduled backups are **[planned]**. Include the outbox and approvals
+SQLite files alongside `briefs.db` (same snapshot rules).
 
 ## Secret rotation
 
@@ -101,7 +101,7 @@ rather than guessing. **Do not blindly resend**: that can duplicate mail.
 2. Found → treat as delivered; mark it resolved in your own records.
 3. Not found after a few minutes (allow for provider queueing) → resend once, deliberately.
 4. For brief digests, the next run does not re-send an Uncertain delivery automatically; verify as above, then trigger the brief manually.
-Idempotent-send keys and an operator command to resolve uncertain records are **[planned]** with the outbox store; until then this is a manual check.
+The outbox already records Uncertain attempts under the idempotency key (so a blind retry of the same key will not double-send). An operator CLI to mark a record resolved is still **[planned]**; until then verify Sent/inbox manually.
 
 ## Data deletion
 
@@ -112,5 +112,6 @@ Idempotent-send keys and an operator command to resolve uncertain records are **
 
 ## Not done
 
-No scheduled backup tooling, no restore command, no built-in metrics endpoint, no automated downgrade path,
-no outbox/approval stores to document yet. Commands in this file were not executed against a live deployment.
+No scheduled backup tooling, no restore command, no automated downgrade path, no operator command yet to
+resolve Uncertain outbox rows. Metrics text exists in `openmail-observe`; a scrape endpoint is opt-in/HTTP-only.
+Commands in this file were not executed against a live deployment.

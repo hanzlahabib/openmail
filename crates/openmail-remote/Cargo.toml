@@ -11,6 +11,9 @@ repository.workspace = true
 openmail-core.workspace = true
 openmail-security.workspace = true
 openmail-mcp.workspace = true
+openmail-attach.workspace = true
+http-body-util = "0.1"
+getrandom.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 # 0.6 line matches axum 0.8's tower stack; 0.7 changes the layer APIs.
 tower-http = { version = "0.6.11", default-features = false, features = ["limit", "timeout"] }
@@ -33,6 +36,8 @@ url = "2.5.8"
 # --- end auth.rs ---
 
 [dev-dependencies]
+tempfile = "3"
+time.workspace = true
 tower = { version = "0.5", features = ["util"] }
 rcgen.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }

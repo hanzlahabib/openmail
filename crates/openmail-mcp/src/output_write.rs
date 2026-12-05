@@ -46,6 +46,11 @@ pub struct SendOut {
     pub message_id: String,
     /// Whether a copy was stored in the Sent folder (best effort; a failure does not unsend).
     pub sent_copy_saved: bool,
+    /// `saved`, `retry_queued` (stored for a later retry; the message is NOT re-sent),
+    /// `failed`, or `not_needed` (an earlier call already accepted this message).
+    pub sent_copy: String,
+    /// How many files were attached.
+    pub attachment_count: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

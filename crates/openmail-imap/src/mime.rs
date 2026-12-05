@@ -253,6 +253,7 @@ pub fn parse_message(raw: &[u8], max_body_bytes: usize) -> ParsedMessage {
                 .unwrap_or_else(|| "application/octet-stream".into()),
             size: u32::try_from(p.decoded_len()).unwrap_or(u32::MAX),
             inline: p.is_inline(),
+            content_id: p.content_id().map(clean_line).filter(|c| !c.is_empty()),
         })
         .collect();
 

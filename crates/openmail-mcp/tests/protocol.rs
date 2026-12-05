@@ -58,18 +58,22 @@ fn first_ref(page: &Value) -> String {
         .to_owned()
 }
 
-const TOOLS: [&str; 29] = [
+const TOOLS: [&str; 36] = [
     "brief_generate",
     "brief_get_followups",
     "brief_get_latest",
     "brief_get_status",
     "brief_list_action_items",
     "mail_archive_message",
+    "mail_create_attachment_upload",
     "mail_create_draft",
     "mail_delete_draft",
+    "mail_delete_uploaded_attachment",
+    "mail_finalize_attachment_upload",
     "mail_flag_message",
     "mail_forward_approved",
     "mail_get_attachment",
+    "mail_get_attachment_status",
     "mail_get_folder_status",
     "mail_get_headers",
     "mail_get_message",
@@ -78,20 +82,23 @@ const TOOLS: [&str; 29] = [
     "mail_list_attachments",
     "mail_list_folders",
     "mail_list_messages",
+    "mail_list_uploaded_attachments",
     "mail_mark_all_read",
     "mail_mark_read",
     "mail_mark_read_bulk",
     "mail_mark_unread",
     "mail_move_message",
     "mail_prepare_reply",
+    "mail_reuse_received_attachment",
     "mail_search_messages",
     "mail_send_approved",
     "mail_test_connection",
     "mail_update_draft",
+    "mail_upload_attachment",
 ];
 
 /// Tools that need mailbox write permissions.
-const WRITE_TOOLS: [&str; 13] = [
+const WRITE_TOOLS: [&str; 18] = [
     "mail_archive_message",
     "mail_create_draft",
     "mail_delete_draft",
@@ -105,10 +112,17 @@ const WRITE_TOOLS: [&str; 13] = [
     "mail_prepare_reply",
     "mail_send_approved",
     "mail_update_draft",
+    "mail_create_attachment_upload",
+    "mail_delete_uploaded_attachment",
+    "mail_get_attachment_status",
+    "mail_reuse_received_attachment",
+    "mail_upload_attachment",
 ];
-/// The only tools allowed to be destructive: sending is irreversible, draft deletion loses a draft.
-const DESTRUCTIVE_TOOLS: [&str; 3] = [
+/// The only tools allowed to be destructive: sending is irreversible, draft deletion loses a draft,
+/// and deleting an uploaded attachment removes OpenMail's own staged copy (never received mail).
+const DESTRUCTIVE_TOOLS: [&str; 4] = [
     "mail_delete_draft",
+    "mail_delete_uploaded_attachment",
     "mail_forward_approved",
     "mail_send_approved",
 ];
@@ -181,7 +195,9 @@ async fn tools_list_has_strict_schemas_and_read_only_annotations() {
             t.name
         );
         assert!(
-            !t.name.contains("delete") || t.name == "mail_delete_draft",
+            !t.name.contains("delete")
+                || t.name == "mail_delete_draft"
+                || t.name == "mail_delete_uploaded_attachment",
             "{}: no message-delete tool may exist",
             t.name
         );

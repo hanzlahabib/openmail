@@ -48,11 +48,7 @@ fn request() -> SendRequest {
         subject: "Hello".into(),
         text: Some("body".into()),
         html: None,
-        attachments: vec![Attachment {
-            filename: "a.txt".into(),
-            content_type: "text/plain".into(),
-            data: b"attached".to_vec(),
-        }],
+        attachments: vec![Attachment::new("a.txt", "text/plain", b"attached".to_vec())],
         in_reply_to: None,
         references: vec![],
     }

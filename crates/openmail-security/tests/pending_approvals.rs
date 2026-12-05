@@ -10,8 +10,8 @@ use openmail_core::ErrorCode;
 use openmail_core::ids::AccountId;
 use openmail_core::model::Address;
 use openmail_security::{
-    ApprovalVerifier, Clock, HumanConfirmation, PendingApprovals, PendingId, PendingStatus,
-    SqliteApprovalStore,
+    ApprovalVerifier, Clock, HumanConfirmation, MAX_PENDING_LIVE, PendingApprovals, PendingId,
+    PendingStatus, SqliteApprovalStore,
 };
 use openmail_smtp::{ApprovalConsumer, ApprovalProof, SendRequest, SendRequestDescriptor};
 
@@ -115,6 +115,28 @@ fn obtain(
     token: Option<&str>,
 ) -> openmail_core::Result<ApprovalProof> {
     ApprovalProof::obtain(ver, principal, &account(), req, token)
+}
+
+#[test]
+fn pending_queue_is_capped() {
+    let env = Env::new();
+    let pending = env.pending();
+    for i in 0..MAX_PENDING_LIVE {
+        let req = request(&format!("subj-{i}"), &format!("u{i}@example.org"));
+        pending
+            .request("agent", &account(), &descriptor(&req))
+            .unwrap();
+    }
+    let overflow = request("one-too-many", "overflow@example.org");
+    let err = pending
+        .request("agent", &account(), &descriptor(&overflow))
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::LimitExceeded);
+    // Identical re-request of an existing live item still succeeds (idempotent).
+    let first = request("subj-0", "u0@example.org");
+    pending
+        .request("agent", &account(), &descriptor(&first))
+        .unwrap();
 }
 
 #[test]
@@ -391,4 +413,122 @@ fn scan(dir: &Path, forbidden: &[&str], out: &mut Vec<String>) {
             }
         }
     }
+}
+
+#[test]
+fn pending_request_records_a_reviewable_attachment_manifest() {
+    let env = Env::new();
+    let pending = env.pending();
+    let mut req = request("Insertion order", "pm@example.org");
+    req.attachments.push(openmail_smtp::Attachment::new(
+        "IO – Müller.pdf",
+        "application/pdf",
+        b"%PDF-1.7 order".to_vec(),
+    ));
+    req.html = Some(r#"<img src="cid:logo@x">"#.into());
+    req.attachments.push(
+        openmail_smtp::Attachment::new("logo.png", "image/png", vec![1, 2, 3]).inline("logo@x"),
+    );
+    let id = pending
+        .request("agent", &account(), &descriptor(&req))
+        .unwrap();
+    let item = pending.get(&id).unwrap().unwrap();
+    assert_eq!(item.attachments.len(), 2);
+    assert_eq!(item.attachments[0].filename, "IO – Müller.pdf");
+    assert_eq!(item.attachments[0].content_type, "application/pdf");
+    assert_eq!(item.attachments[0].size, 14);
+    assert!(!item.attachments[0].inline && item.attachments[1].inline);
+    // The bound digests are stored sorted (order-independent approval); the manifest keeps message order.
+    let mut from_manifest: Vec<_> = item.attachments.iter().map(|a| a.sha256.clone()).collect();
+    from_manifest.sort();
+    assert_eq!(from_manifest, item.attachment_sha256);
+}
+
+#[test]
+fn approval_does_not_authorize_a_changed_attachment() {
+    let env = Env::new();
+    let pending = env.pending();
+    let ver = env.verifier();
+    let mut approved = request("Contract", "pm@example.org");
+    approved.attachments.push(openmail_smtp::Attachment::new(
+        "contract.pdf",
+        "application/pdf",
+        b"%PDF original".to_vec(),
+    ));
+    let id = pending
+        .request("agent", &account(), &descriptor(&approved))
+        .unwrap();
+    let token = pending.grant(&id, &confirm(&id)).unwrap();
+
+    // Same message, but the file bytes changed after approval.
+    let mut swapped = approved.clone();
+    swapped.attachments[0].data = b"%PDF swapped!".to_vec();
+    assert!(
+        obtain(&ver, "agent", &swapped, Some(token.as_str())).is_err(),
+        "swapped bytes"
+    );
+    // Renamed file.
+    let mut renamed = approved.clone();
+    renamed.attachments[0].filename = "other.pdf".into();
+    assert!(
+        obtain(&ver, "agent", &renamed, Some(token.as_str())).is_err(),
+        "renamed"
+    );
+    // An extra attachment.
+    let mut extra = approved.clone();
+    extra.attachments.push(openmail_smtp::Attachment::new(
+        "x.txt",
+        "text/plain",
+        b"x".to_vec(),
+    ));
+    assert!(
+        obtain(&ver, "agent", &extra, Some(token.as_str())).is_err(),
+        "added file"
+    );
+    // A removed attachment.
+    let mut removed = approved.clone();
+    removed.attachments.clear();
+    assert!(
+        obtain(&ver, "agent", &removed, Some(token.as_str())).is_err(),
+        "removed file"
+    );
+    // The failed attempts must not have burned the approval: the exact message still works, once.
+    assert!(obtain(&ver, "agent", &approved, Some(token.as_str())).is_ok());
+    assert!(
+        obtain(&ver, "agent", &approved, Some(token.as_str())).is_err(),
+        "single use"
+    );
+}
+
+#[test]
+fn database_created_before_manifests_is_migrated_in_place() {
+    let env = Env::new();
+    {
+        // The schema as shipped before this feature: no `manifest` column.
+        let conn = rusqlite::Connection::open(&env.path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pending_approvals (
+                id TEXT PRIMARY KEY, principal TEXT NOT NULL, account TEXT NOT NULL,
+                binding BLOB NOT NULL CHECK (length(binding) = 32), recipients TEXT NOT NULL,
+                subject TEXT NOT NULL, content_hash BLOB NOT NULL CHECK (length(content_hash) = 32),
+                attachments BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','granted','denied'))
+            ) WITHOUT ROWID;",
+        )
+        .unwrap();
+    }
+    let pending = env.pending();
+    let mut req = request("after migration", "a@example.org");
+    req.attachments.push(openmail_smtp::Attachment::new(
+        "a.txt",
+        "text/plain",
+        b"a".to_vec(),
+    ));
+    let id = pending
+        .request("agent", &account(), &descriptor(&req))
+        .unwrap();
+    assert_eq!(
+        pending.get(&id).unwrap().unwrap().attachments[0].filename,
+        "a.txt"
+    );
 }

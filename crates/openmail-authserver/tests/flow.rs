@@ -237,9 +237,17 @@ async fn refresh_tokens_rotate_and_cannot_be_replayed() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(replay["error"], "invalid_grant");
-    // Another client cannot redeem it either.
-    let (_, other) = register(&e.app, REDIRECT).await;
+    // Reuse of the rotated parent must kill the replacement too (theft signal).
     let nrt = next["refresh_token"].as_str().unwrap();
+    let (st, after_reuse) = token(
+        &e.app,
+        &format!("grant_type=refresh_token&client_id={cid}&refresh_token={nrt}"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(after_reuse["error"], "invalid_grant");
+    // Another client cannot redeem a foreign token either.
+    let (_, other) = register(&e.app, REDIRECT).await;
     let ocid = other["client_id"].as_str().unwrap();
     let (st, _) = token(
         &e.app,

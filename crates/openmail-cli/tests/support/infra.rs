@@ -17,11 +17,14 @@ use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
 const IMAGE: &str = "greenmail/standalone:2.1.3";
 const GM_IMAP_PORT: u16 = 3143;
+const GM_SMTP_PORT: u16 = 3025;
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Greenmail {
     name: String,
     pub port: u16,
+    /// Plain SMTP port (delivers into the same users' mailboxes); front it with `TestPki::proxy`.
+    pub smtp_port: u16,
 }
 
 impl Drop for Greenmail {
@@ -58,7 +61,7 @@ impl Greenmail {
             .collect::<Vec<_>>()
             .join(",");
         let opts = format!(
-            "-Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users={list}"
+            "-Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users={list}"
         );
         let out = Command::new("docker")
             .args([
@@ -69,6 +72,8 @@ impl Greenmail {
                 &name,
                 "-p",
                 &format!("127.0.0.1::{GM_IMAP_PORT}"),
+                "-p",
+                &format!("127.0.0.1::{GM_SMTP_PORT}"),
                 "-e",
                 &format!("GREENMAIL_OPTS={opts}"),
                 IMAGE,
@@ -84,6 +89,7 @@ impl Greenmail {
         let mut gm = Self {
             name: name.clone(),
             port: 0,
+            smtp_port: 0,
         };
         let mapped = Command::new("docker")
             .args(["port", &name, &format!("{GM_IMAP_PORT}/tcp")])
@@ -95,6 +101,16 @@ impl Greenmail {
             .and_then(|l| l.rsplit(':').next())
             .and_then(|p| p.trim().parse().ok())
             .expect("mapped port");
+        let mapped_smtp = Command::new("docker")
+            .args(["port", &name, &format!("{GM_SMTP_PORT}/tcp")])
+            .output()
+            .expect("docker port smtp");
+        gm.smtp_port = String::from_utf8_lossy(&mapped_smtp.stdout)
+            .lines()
+            .next()
+            .and_then(|l| l.rsplit(':').next())
+            .and_then(|p| p.trim().parse().ok())
+            .expect("mapped smtp port");
         let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", gm.port)) {

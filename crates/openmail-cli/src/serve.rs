@@ -284,9 +284,16 @@ impl ServeBackend for LiveBackend {
         runtime.block_on(async {
             let (server, scheduler) = brief_cmd::attach(server, config, &self.briefs)?;
             let server = crate::send_wiring::attach(server, config, &self.briefs)?;
+            // No HTTP route exists over stdio, so no upload links are advertised.
+            let (server, attachments) =
+                crate::attach_wiring::attach(server, config, &self.briefs, false)?;
+            let gc = attachments.map(|w| crate::attach_wiring::spawn_gc(w.service));
             // stdout is the JSON-RPC channel; the library never prints to it.
             let served = serve_stdio(server).await.context("serving MCP over stdio");
             if let Some(task) = scheduler {
+                task.abort();
+            }
+            if let Some(task) = gc {
                 task.abort();
             }
             // stdio has no scrape endpoint, so leave one summary line for the operator. Counts
@@ -571,6 +578,7 @@ async fn serve_https(
     .with_observer(Observer::recording(Arc::clone(&metrics)));
     let (server, scheduler) = brief_cmd::attach(server, config, briefs)?;
     let server = crate::send_wiring::attach(server, config, briefs)?;
+    let (server, attachments) = crate::attach_wiring::attach(server, config, briefs, true)?;
     let mcp_config = StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts(
         bind,
         &base,
@@ -586,6 +594,12 @@ async fn serve_https(
     let mut http = HttpConfig::new(bind);
     http.auth = Some(auth);
     http.public_routes = public_routes;
+    // Upload links exist only when an operator configured the public origin to put in them.
+    http.upload_routes = attachments
+        .as_ref()
+        .filter(|w| w.public_url.is_some())
+        .map(|w| openmail_remote::upload_router(Arc::clone(&w.service)));
+    let gc = attachments.map(|w| crate::attach_wiring::spawn_gc(w.service));
     // A model audit of a large mailbox runs long searches in parallel from one client address:
     // the stock 30 s / 20 per second limits turned that into timeouts and 429s.
     http.request_timeout = std::time::Duration::from_secs(120);
@@ -609,6 +623,9 @@ async fn serve_https(
     .await
     .context("serving MCP over https");
     if let Some(task) = scheduler {
+        task.abort();
+    }
+    if let Some(task) = gc {
         task.abort();
     }
     served

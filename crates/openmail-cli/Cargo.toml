@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 openmail-authserver = { path = "../openmail-authserver" }
 openmail-briefs.workspace = true
+openmail-attach.workspace = true
 openmail-core.workspace = true
 openmail-observe = { path = "../openmail-observe" }
 openmail-imap.workspace = true
@@ -44,6 +45,9 @@ rcgen.workspace = true
 tokio-rustls.workspace = true
 base64.workspace = true
 sha2.workspace = true
+futures.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+mail-parser.workspace = true
 
 [lints]
 workspace = true

@@ -648,7 +648,16 @@ async fn token(State(s): Srv, _h: HeaderMap, Form(f): Form<TokenForm>) -> Respon
                 );
             };
             match s.store.take_refresh(&hash_refresh(rt), now()) {
-                Ok(Some(g)) if g.client_id == client_id => issue(&s, client_id, &g.scope),
+                Ok(crate::store::RefreshOutcome::Valid(g)) if g.client_id == client_id => {
+                    issue(&s, client_id, &g.scope)
+                }
+                Ok(crate::store::RefreshOutcome::ReuseRevoked { client_id: stolen }) => {
+                    tracing::warn!(
+                        client_id = %stolen,
+                        "refresh token reuse detected; all refresh tokens for that client revoked"
+                    );
+                    return invalid("refresh token reuse detected; re-authorize the client");
+                }
                 Ok(_) => return invalid("refresh token is invalid, used or expired"),
                 Err(e) => Err(e),
             }

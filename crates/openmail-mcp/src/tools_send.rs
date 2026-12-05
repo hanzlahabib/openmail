@@ -4,30 +4,30 @@
 //! Message text is never consulted as permission.
 use std::sync::Mutex;
 
+use openmail_attach::estimate_encoded_size;
 use openmail_core::config::AccountConfig;
 use openmail_core::ids::{MessageRef, reply_threading};
 use openmail_core::model::{Address, AttachmentMeta, Message};
 use openmail_core::{Error, ErrorCode};
 use openmail_security::{Action, Principal};
-use openmail_smtp::builder::build_message;
 use openmail_smtp::{
-    ApprovalConsumer, ApprovalProof, Attachment, SendOutcome, SendRequest, SendRequestDescriptor,
+    ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, tool, tool_router};
 use sha2::{Digest, Sha256};
 
+use crate::attach_support::to_send_attachments;
 use crate::backend::FullBackend;
 use crate::error::ToolError;
 use crate::input_write::{ForwardApprovedInput, SendApprovedInput, addresses};
 use crate::limits::truncate_utf8;
-use crate::limits::{
-    MAX_ATTACHMENT_BYTES, MAX_DRAFT_BODY_BYTES, MAX_RECIPIENTS, MAX_SUBJECT_CHARS,
-};
+use crate::limits::{MAX_DRAFT_BODY_BYTES, MAX_RECIPIENTS, MAX_SUBJECT_CHARS};
 use crate::outgoing::{Outgoing, not_configured};
 use crate::output_write::SendOut;
-use crate::sanitize::{safe_content_type, sanitize_filename, strip_invisible};
+use crate::sanitize::strip_invisible;
+use crate::sent_copy::{SentCopy, header_value};
 use crate::server::{OpenMailServer, parse_ref};
 
 /// Prefix of idempotency keys derived by this server.
@@ -137,7 +137,8 @@ impl<B: FullBackend> OpenMailServer<B> {
             || input.cc.is_some()
             || input.subject.is_some()
             || input.text.is_some()
-            || input.html.is_some();
+            || input.html.is_some()
+            || input.attachments.is_some();
         match (&input.message_ref, compose) {
             (Some(_), true) => Err(ToolError::invalid(
                 "use either message_ref (send a draft) or account/to/subject/body (compose), not both",
@@ -183,7 +184,12 @@ impl<B: FullBackend> OpenMailServer<B> {
             return Err(ToolError::invalid("note is too large"));
         }
         let msg = self.load_source(cfg, &r).await?;
-        let attachments = self.collect_attachments(cfg, &r, &msg.attachments).await?;
+        let wanted = select_forwarded(
+            &msg.attachments,
+            input.include_attachments,
+            input.attachment_indices.as_deref(),
+        )?;
+        let attachments = self.load_message_parts(cfg, &r, &wanted).await?;
         let subject = forward_subject(&msg.summary.subject.0);
         let text = forward_text(&note, &msg);
         let request = SendRequest {
@@ -202,6 +208,37 @@ impl<B: FullBackend> OpenMailServer<B> {
         self.deliver(&p, cfg, &r, request, input.approval_id.as_deref(), true)
             .await
     }
+}
+
+/// Which of the original's attachments to forward. Default: all of them, as before. Inline
+/// images that belong to the original's HTML are never forwarded (the forward is plain text).
+fn select_forwarded(
+    metas: &[AttachmentMeta],
+    include: Option<bool>,
+    indices: Option<&[u32]>,
+) -> Result<Vec<AttachmentMeta>, ToolError> {
+    let embedded = |m: &AttachmentMeta| m.inline && m.content_id.is_some();
+    if let Some(wanted) = indices {
+        let mut out = Vec::new();
+        for i in wanted {
+            let m = metas.iter().find(|m| m.index == *i).ok_or_else(|| {
+                ToolError::invalid(format!("attachment index {i} does not exist"))
+            })?;
+            if embedded(m) {
+                return Err(ToolError::invalid(format!(
+                    "attachment {i} is an inline image of the HTML body and cannot be forwarded on its own"
+                )));
+            }
+            if !out.iter().any(|o: &AttachmentMeta| o.index == *i) {
+                out.push(m.clone());
+            }
+        }
+        return Ok(out);
+    }
+    if include == Some(false) {
+        return Ok(Vec::new());
+    }
+    Ok(metas.iter().filter(|m| !embedded(m)).cloned().collect())
 }
 
 fn own_address(cfg: &AccountConfig) -> Address {
@@ -255,7 +292,15 @@ impl<B: FullBackend> OpenMailServer<B> {
         self.ready_to_send(cfg)?;
         self.ensure_in_drafts(cfg, &r).await?;
         let msg = self.load_source(cfg, &r).await?;
-        let attachments = self.collect_attachments(cfg, &r, &msg.attachments).await?;
+        let attachments = self.load_message_parts(cfg, &r, &msg.attachments).await?;
+        // A draft is sent from its sanitized HTML, which drops `cid:` image references; sending
+        // the inline images without their references (or dropping them) would silently change
+        // the message, so refuse and say how to fix it.
+        if attachments.iter().any(|a| a.content_id.is_some()) {
+            return Err(ToolError::invalid(
+                "this draft contains inline images, which cannot be sent from a saved draft; re-create it with attachments (disposition inline) or remove the images",
+            ));
+        }
         // The parser hands IDs back without angle brackets; the outgoing request wants RFC 5322
         // `<id@host>` tokens. Entries that are not valid IDs are dropped, never fatal.
         let (in_reply_to, references) =
@@ -312,6 +357,32 @@ impl<B: FullBackend> OpenMailServer<B> {
         if body_len > MAX_DRAFT_BODY_BYTES {
             return Err(ToolError::invalid("the body is too large"));
         }
+        let resolved = self.resolve_refs(&id, input.attachments.unwrap_or_default())?;
+        let attachment_bytes: usize = resolved.iter().map(|a| a.data.len()).sum();
+        if let Some(service) = &self.attachments {
+            let estimate = estimate_encoded_size(attachment_bytes, body_len);
+            if estimate > service.limits().max_encoded_message_bytes {
+                return Err(Error::new(
+                    ErrorCode::MessageTooLarge,
+                    format!("the encoded message would be about {estimate} bytes"),
+                )
+                .into());
+            }
+        }
+        let manifest: Vec<serde_json::Value> = resolved
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "filename": a.filename,
+                    "content_type": a.content_type,
+                    "size_bytes": a.data.len(),
+                    "sha256": a.sha256,
+                    "inline": a.content_id.is_some(),
+                    "scan": crate::attach_support::scan_note(a),
+                })
+            })
+            .collect();
+        let attachments = to_send_attachments(resolved);
         if input.user_confirmed != Some(true) {
             let preview = serde_json::json!({
                 "account": id.as_str(),
@@ -320,6 +391,10 @@ impl<B: FullBackend> OpenMailServer<B> {
                 "cc": cc.iter().map(render_address).collect::<Vec<_>>(),
                 "subject": subject,
                 "body_chars": input.text.as_deref().or(input.html.as_deref()).map_or(0, |b| b.chars().count()),
+                "attachments": manifest,
+                "attachment_count": manifest.len(),
+                "attachment_bytes": attachment_bytes,
+                "estimated_message_bytes": estimate_encoded_size(attachment_bytes, body_len),
             });
             return Err(ToolError::new(
                 ErrorCode::SendNotApproved,
@@ -337,7 +412,7 @@ impl<B: FullBackend> OpenMailServer<B> {
             subject,
             text: input.text,
             html: input.html,
-            attachments: Vec::new(),
+            attachments,
             in_reply_to: None,
             references: Vec::new(),
         };
@@ -380,34 +455,6 @@ impl<B: FullBackend> OpenMailServer<B> {
         Ok(m)
     }
 
-    /// Non-inline attachments, fetched through the backend (never via the filesystem).
-    async fn collect_attachments(
-        &self,
-        cfg: &AccountConfig,
-        r: &MessageRef,
-        metas: &[AttachmentMeta],
-    ) -> Result<Vec<Attachment>, ToolError> {
-        let mut out = Vec::new();
-        for meta in metas.iter().filter(|m| !m.inline) {
-            let a = self
-                .run(
-                    cfg,
-                    self.backend
-                        .get_attachment(r, meta.index, MAX_ATTACHMENT_BYTES),
-                )
-                .await?;
-            if a.bytes.len() > MAX_ATTACHMENT_BYTES {
-                return Err(Error::new(ErrorCode::LimitExceeded, "attachment too large").into());
-            }
-            out.push(Attachment {
-                filename: sanitize_filename(a.meta.filename.as_deref().unwrap_or_default()),
-                content_type: safe_content_type(&a.meta.content_type),
-                data: a.bytes,
-            });
-        }
-        Ok(out)
-    }
-
     /// Approval check, then exactly one SMTP attempt. An `Uncertain` result is surfaced, never retried.
     async fn deliver(
         &self,
@@ -440,6 +487,21 @@ impl<B: FullBackend> OpenMailServer<B> {
         } else {
             principal.client_id().to_owned()
         };
+        // This exact message was already accepted by SMTP and only its Sent copy is owed: finishing
+        // that needs no new approval (nothing is sent), and asking for one would make the owner
+        // approve the same message twice.
+        if let Ok(Some(raw)) = outgoing.pending_sent_copy(&cfg.id, &key) {
+            let message_id = header_value(&raw, "message-id").unwrap_or_default();
+            let sent_copy = self.retry_owed_sent_copy(outgoing, cfg, &key).await;
+            return Ok(Json(SendOut {
+                sent: true,
+                already_sent: true,
+                message_id,
+                sent_copy_saved: sent_copy == SentCopy::Saved,
+                sent_copy: sent_copy.as_str().to_owned(),
+                attachment_count: request.attachments.len(),
+            }));
+        }
         let proof = match ApprovalProof::obtain(&recorder, &who, &cfg.id, &request, approval) {
             Ok(proof) => proof,
             Err(e) => {
@@ -448,10 +510,11 @@ impl<B: FullBackend> OpenMailServer<B> {
             }
         };
 
+        let attachment_count = request.attachments.len();
         let sent_request = request.clone();
-        let (message_id, already_sent) = match outgoing.send(cfg, request, proof).await {
-            Ok(SendOutcome::Sent { message_id }) => (message_id, false),
-            Ok(SendOutcome::AlreadyAccepted { message_id }) => (message_id, true),
+        let (message_id, submitted) = match outgoing.send(cfg, request, proof).await {
+            Ok(SendOutcome::Sent { message_id, raw }) => (message_id, Some(raw)),
+            Ok(SendOutcome::AlreadyAccepted { message_id }) => (message_id, None),
             Err(Error::Coded {
                 code: ErrorCode::DeliveryUncertain,
                 ..
@@ -461,40 +524,24 @@ impl<B: FullBackend> OpenMailServer<B> {
             }
             Err(e) => return Err(e.into()),
         };
-        let sent_copy_saved =
-            !already_sent && self.save_sent_copy(cfg, &sent_request, &message_id).await;
+        // SMTP has accepted (or accepted earlier). From here only the Sent copy can still be
+        // owed, and it is retried on its own: the message is never submitted again.
+        let already_sent = submitted.is_none();
+        let sent_copy = match submitted {
+            Some(raw) => {
+                self.store_sent_copy(outgoing, cfg, &key, &sent_request, &message_id, raw)
+                    .await
+            }
+            None => self.retry_owed_sent_copy(outgoing, cfg, &key).await,
+        };
         Ok(Json(SendOut {
             sent: true,
             already_sent,
             message_id,
-            sent_copy_saved,
+            sent_copy_saved: sent_copy == SentCopy::Saved,
+            sent_copy: sent_copy.as_str().to_owned(),
+            attachment_count,
         }))
-    }
-
-    /// Best effort: the message is already delivered, so a failure here is reported, not fatal.
-    async fn save_sent_copy(
-        &self,
-        cfg: &AccountConfig,
-        request: &SendRequest,
-        message_id: &str,
-    ) -> bool {
-        let built = match build_message(request, message_id) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(account = %cfg.id, error = %e, "could not render the Sent copy");
-                return false;
-            }
-        };
-        match self
-            .run(cfg, self.backend.append_sent(&cfg.id, built.raw))
-            .await
-        {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(account = %cfg.id, code = ?e.code, "Sent-folder copy failed");
-                false
-            }
-        }
     }
 }
 

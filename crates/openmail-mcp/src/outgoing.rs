@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 use openmail_core::backend::SecretSource;
 use openmail_core::config::AccountConfig;
+use openmail_core::ids::AccountId;
 use openmail_core::{Error, ErrorCode, Result};
 use openmail_smtp::{
     ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor, SmtpClient,
@@ -36,6 +37,18 @@ pub trait Outgoing: Send + Sync + std::fmt::Debug + 'static {
         request: SendRequest,
         proof: ApprovalProof,
     ) -> BoxFuture<'a, Result<SendOutcome>>;
+
+    /// Durable memory of accepted messages whose Sent copy is still owed. The defaults do not
+    /// persist (test doubles); `SmtpOutgoing` keeps them in the outbox database.
+    fn queue_sent_copy(&self, _account: &AccountId, _key: &str, _raw: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn pending_sent_copy(&self, _account: &AccountId, _key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn clear_sent_copy(&self, _account: &AccountId, _key: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Production [`Outgoing`]: the real SMTP client, the security crate's approval verifier and a
@@ -88,6 +101,18 @@ where
         proof: ApprovalProof,
     ) -> BoxFuture<'a, Result<SendOutcome>> {
         Box::pin(self.smtp.send(account, request, proof))
+    }
+
+    fn queue_sent_copy(&self, account: &AccountId, key: &str, raw: &[u8]) -> Result<()> {
+        self.smtp.outbox().queue_sent_copy(account, key, raw)
+    }
+
+    fn pending_sent_copy(&self, account: &AccountId, key: &str) -> Result<Option<Vec<u8>>> {
+        self.smtp.outbox().pending_sent_copy(account, key)
+    }
+
+    fn clear_sent_copy(&self, account: &AccountId, key: &str) -> Result<()> {
+        self.smtp.outbox().clear_sent_copy(account, key)
     }
 }
 

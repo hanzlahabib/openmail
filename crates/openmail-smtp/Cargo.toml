@@ -25,6 +25,7 @@ idna = "1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+mail-parser.workspace = true
 proptest = "1.12"
 base64.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }

@@ -97,6 +97,21 @@ fn args_for(tool: &str, account: &str) -> Value {
         "mail_forward_approved" => {
             json!({ "message_ref": r, "to": [{ "email": "bob@example.com" }] })
         }
+        "mail_upload_attachment" => json!({
+            "account": account, "filename": "a.pdf", "content_type": "application/pdf", "data_base64": "JVBERi0="
+        }),
+        "mail_create_attachment_upload" | "mail_list_uploaded_attachments" => {
+            json!({ "account": account })
+        }
+        "mail_finalize_attachment_upload" => {
+            json!({ "account": account, "upload_id": "upl_00000000" })
+        }
+        "mail_get_attachment_status" | "mail_delete_uploaded_attachment" => {
+            json!({ "account": account, "attachment_id": "att_00000000" })
+        }
+        "mail_reuse_received_attachment" => {
+            json!({ "account": account, "message_ref": r, "index": 0 })
+        }
         "brief_generate" => json!({ "accounts": [account] }),
         "brief_get_latest"
         | "brief_get_status"
@@ -110,7 +125,7 @@ fn args_for(tool: &str, account: &str) -> Value {
 async fn every_tool_denies_a_principal_without_access_and_never_reaches_the_backend() {
     let (c, calls) = connect(FakeBackend::default(), principal(&[], &[]), generous()).await;
     let tools = c.list_all_tools().await.unwrap();
-    assert!(tools.len() >= 22, "write tools missing: {}", tools.len());
+    assert!(tools.len() >= 29, "write tools missing: {}", tools.len());
     for t in &tools {
         let r = call(&c, &t.name, args_for(&t.name, "work")).await;
         if t.name == "mail_list_accounts" {

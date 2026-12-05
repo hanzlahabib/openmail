@@ -100,6 +100,8 @@ pub struct FakeBackend {
     pub sent_copies: Arc<Mutex<Vec<Vec<u8>>>>,
     /// Makes `append_sent` fail, to prove a Sent-folder failure is not fatal.
     pub fail_append_sent: bool,
+    /// Fails the next N `append_sent` calls, then succeeds (a Sent folder that comes back).
+    pub append_sent_failures: Arc<AtomicUsize>,
     /// Makes `get_attachment` ignore `max_bytes`, to prove the MCP layer enforces its own cap.
     pub ignore_attachment_cap: bool,
     /// Number of backend calls made; authorization tests assert it stays 0 on denial.
@@ -128,6 +130,7 @@ impl Default for FakeBackend {
             created_drafts: Arc::default(),
             sent_copies: Arc::default(),
             fail_append_sent: false,
+            append_sent_failures: Arc::new(AtomicUsize::new(0)),
             ignore_attachment_cap: false,
         }
     }
@@ -237,6 +240,24 @@ impl MailBackend for FakeBackend {
         {
             return Ok(m.clone());
         }
+        if r.folder == "Drafts" {
+            // Drafts made through this fake exist only as recorded inputs; a real server returns
+            // them from the Drafts folder, so mirror that with an attachment-free message.
+            let mut s = summary(r.uid, "draft");
+            s.reference = r.clone();
+            return Ok(Message {
+                summary: s,
+                cc: vec![],
+                in_reply_to: None,
+                references: vec![],
+                body: MessageBody {
+                    text: None,
+                    html_sanitized: None,
+                    truncated: false,
+                },
+                attachments: vec![],
+            });
+        }
         let s = self
             .messages
             .iter()
@@ -275,6 +296,7 @@ impl MailBackend for FakeBackend {
                     content_type: "application/pdf".into(),
                     size: 12,
                     inline: false,
+                    content_id: None,
                 }]
             } else {
                 vec![]
@@ -358,6 +380,7 @@ impl AttachmentSource for FakeBackend {
                 content_type: "application/pdf".into(),
                 size: u32::try_from(self.attachment_bytes.len()).unwrap(),
                 inline: false,
+                content_id: None,
             },
             bytes: self.attachment_bytes.clone(),
         })
@@ -367,6 +390,16 @@ impl AttachmentSource for FakeBackend {
 impl SentFolder for FakeBackend {
     async fn append_sent(&self, _: &AccountId, rfc822: Vec<u8>) -> Result<()> {
         self.hit();
+        if self
+            .append_sent_failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(Error::new(
+                ErrorCode::ConnectionFailed,
+                "sent folder unavailable",
+            ));
+        }
         if self.fail_append_sent {
             return Err(Error::new(ErrorCode::ConnectionFailed, "append failed"));
         }

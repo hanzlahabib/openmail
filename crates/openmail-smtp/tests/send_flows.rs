@@ -121,7 +121,7 @@ async fn success_over_implicit_tls_delivers_and_records_acceptance() {
     let c = client(&path, &srv, "s3cret");
     let acct = account(srv.port, "implicit", 10);
     let out = send(&c, &acct, request("k-ok")).await.unwrap();
-    let SendOutcome::Sent { message_id } = out else {
+    let SendOutcome::Sent { message_id, .. } = out else {
         panic!("expected Sent")
     };
     assert!(message_id.ends_with("@example.com>"));
@@ -391,7 +391,7 @@ async fn duplicate_key_after_acceptance_does_not_resend() {
     let first = send(&c, &acct, request("k-dup")).await.unwrap();
     let c2 = client(&path, &srv, "s3cret"); // also across restart
     let second = send(&c2, &acct, request("k-dup")).await.unwrap();
-    let (SendOutcome::Sent { message_id: a }, SendOutcome::AlreadyAccepted { message_id: b }) =
+    let (SendOutcome::Sent { message_id: a, .. }, SendOutcome::AlreadyAccepted { message_id: b }) =
         (first, second)
     else {
         panic!("unexpected outcomes")
@@ -453,4 +453,73 @@ async fn approval_must_match_content_and_sender_must_be_own_identity() {
         srv.state.messages.lock().unwrap()[0].from,
         "ceo@example.com"
     );
+}
+
+#[tokio::test]
+async fn attachment_arrives_intact_and_outcome_carries_the_exact_submitted_bytes() {
+    let srv = start(Script::new(TlsKind::Implicit)).await;
+    let (_d, path) = db();
+    let c = client(&path, &srv, "s3cret");
+    let acct = account(srv.port, "implicit", 10);
+    let pdf: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let mut r = request("k-att");
+    r.attachments.push(openmail_smtp::Attachment::new(
+        "Insertion Order – Müller.pdf",
+        "application/pdf",
+        pdf.clone(),
+    ));
+    let out = send(&c, &acct, r).await.unwrap();
+    let SendOutcome::Sent { raw, .. } = out else {
+        panic!("expected Sent")
+    };
+    let msgs = srv.state.messages.lock().unwrap().clone();
+    // The Sent copy must be what the server received (same Date, Message-ID, MIME boundary).
+    let sent_text = String::from_utf8(raw.clone()).unwrap();
+    assert_eq!(
+        msgs[0].data.replace("\r\n", "\n").trim_end(),
+        sent_text.replace("\r\n", "\n").trim_end()
+    );
+    let parsed = mail_parser::MessageParser::default()
+        .parse(msgs[0].data.as_bytes())
+        .unwrap();
+    let att = parsed.attachments().next().expect("attachment");
+    assert_eq!(att.attachment_name(), Some("Insertion Order – Müller.pdf"));
+    assert_eq!(
+        att.decoded().as_ref(),
+        pdf.as_slice(),
+        "bytes must survive transfer encoding"
+    );
+}
+
+#[tokio::test]
+async fn oversized_encoded_message_is_rejected_before_any_outbox_record() {
+    let srv = start(Script::new(TlsKind::Implicit)).await;
+    let (_d, path) = db();
+    let options = SmtpOptions {
+        extra_root_certs_pem: vec![srv.root_pem.clone()],
+        limits: openmail_smtp::SmtpLimits {
+            max_encoded_bytes: 10_000,
+            ..openmail_smtp::SmtpLimits::default()
+        },
+        ..SmtpOptions::default()
+    };
+    let c = SmtpClient::new(
+        SqliteOutbox::open(&path).unwrap(),
+        FixedSecret("s3cret"),
+        options,
+    );
+    let acct = account(srv.port, "implicit", 10);
+    let mut r = request("k-big");
+    r.attachments.push(openmail_smtp::Attachment::new(
+        "a.bin",
+        "application/octet-stream",
+        vec![7u8; 9_000],
+    ));
+    // 9 000 raw bytes pass the raw cap but expand past 10 000 once base64-encoded.
+    let err = send(&c, &acct, r).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::MessageTooLarge);
+    assert!(c.outbox().get(&acct.id, "k-big").await.unwrap().is_none());
+    assert_eq!(srv.state.message_count(), 0);
 }

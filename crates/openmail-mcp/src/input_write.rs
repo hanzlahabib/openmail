@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::ToolError;
+use crate::input_attach::AttachmentRefInput;
 use crate::sanitize::strip_invisible;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -71,6 +72,9 @@ pub struct CreateDraftInput {
     /// message_ref of the message being answered; threading headers are derived from it.
     #[schemars(length(min = 1, max = 2048))]
     pub in_reply_to: Option<String>,
+    /// Files to attach, by `attachment_id` (see mail_upload_attachment). Omit for none.
+    #[schemars(length(max = 25))]
+    pub attachments: Option<Vec<AttachmentRefInput>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,6 +97,9 @@ pub struct UpdateDraftInput {
     pub html: Option<String>,
     #[schemars(length(min = 1, max = 2048))]
     pub in_reply_to: Option<String>,
+    /// Files to attach, by `attachment_id` (see mail_upload_attachment). OMIT to keep the draft's current attachments unchanged; pass a list to replace them with exactly those files; pass [] to remove all of them.
+    #[schemars(length(max = 25))]
+    pub attachments: Option<Vec<AttachmentRefInput>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -106,6 +113,9 @@ pub struct PrepareReplyInput {
     pub text: String,
     /// Reply to everyone on the message (default false: sender / Reply-To only).
     pub reply_all: Option<bool>,
+    /// Files to attach, by `attachment_id` (see mail_upload_attachment). Omit for none.
+    #[schemars(length(max = 25))]
+    pub attachments: Option<Vec<AttachmentRefInput>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -131,6 +141,10 @@ pub struct SendApprovedInput {
     /// Mode 2: HTML body (optional; plain text is preferred).
     #[schemars(length(max = 1048576))]
     pub html: Option<String>,
+    /// Mode 2: files to attach, by `attachment_id` (see mail_upload_attachment). To change the
+    /// attachments of a saved draft (mode 1), update the draft instead.
+    #[schemars(length(max = 25))]
+    pub attachments: Option<Vec<AttachmentRefInput>>,
     /// Mode 2 only: set to true ONLY after the human user has seen the recipients, subject and body
     /// and explicitly said to send. Without it nothing is sent and a preview is returned.
     pub user_confirmed: Option<bool>,
@@ -153,6 +167,11 @@ pub struct ForwardApprovedInput {
     /// Your own note placed above the forwarded text.
     #[schemars(length(max = 1048576))]
     pub note: Option<String>,
+    /// false: forward the text without the original's attachments. Default true (all of them).
+    pub include_attachments: Option<bool>,
+    /// Forward only these attachments (indices from mail_list_attachments). Implies include.
+    #[schemars(length(max = 25))]
+    pub attachment_indices: Option<Vec<u32>>,
     /// Approval id granted by the account owner out of band; omit to create a pending request.
     #[schemars(length(min = 1, max = 64))]
     pub approval_id: Option<String>,

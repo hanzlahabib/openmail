@@ -33,6 +33,21 @@ pub struct RefreshGrant {
     pub scope: String,
 }
 
+/// Result of presenting a refresh token for rotation.
+#[derive(Debug, Clone)]
+pub enum RefreshOutcome {
+    /// Live token consumed; caller must mint a replacement.
+    Valid(RefreshGrant),
+    /// Unknown, expired, or already rotated with no further action.
+    Invalid,
+    /// A previously rotated token was presented again: every live refresh token
+    /// for that client was revoked (theft signal).
+    ReuseRevoked { client_id: String },
+}
+
+/// Keep retired hashes long enough to catch delayed reuse; prune older ones.
+const RETIRED_REFRESH_TTL_SECS: i64 = 30 * 24 * 3600;
+
 fn db(e: impl std::fmt::Display) -> Error {
     Error::Store(e.to_string())
 }
@@ -48,7 +63,10 @@ impl Store {
                 redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL, last_used INTEGER);
              CREATE TABLE IF NOT EXISTS refresh_tokens (
                 token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
-                scope TEXT NOT NULL, expires_at INTEGER NOT NULL);",
+                scope TEXT NOT NULL, expires_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS refresh_retired (
+                token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL,
+                retired_at INTEGER NOT NULL);",
         )
         .map_err(db)?;
         #[cfg(unix)]
@@ -156,8 +174,9 @@ impl Store {
         Ok(())
     }
 
-    /// Atomically consume a refresh token (rotation): a second presentation finds nothing.
-    pub fn take_refresh(&self, hash: &str, now: i64) -> Result<Option<RefreshGrant>, Error> {
+    /// Atomically consume a refresh token (rotation). Re-presenting a rotated
+    /// token revokes every remaining refresh token for that client.
+    pub fn take_refresh(&self, hash: &str, now: i64) -> Result<RefreshOutcome, Error> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(db)?;
         let row: Option<(String, String, i64)> = tx
@@ -168,14 +187,55 @@ impl Store {
             )
             .optional()
             .map_err(db)?;
-        tx.execute("DELETE FROM refresh_tokens WHERE token_hash = ?1", [hash])
-            .map_err(db)?;
         tx.execute("DELETE FROM refresh_tokens WHERE expires_at <= ?1", [now])
             .map_err(db)?;
+        tx.execute(
+            "DELETE FROM refresh_retired WHERE retired_at < ?1",
+            [now - RETIRED_REFRESH_TTL_SECS],
+        )
+        .map_err(db)?;
+
+        let outcome = if let Some((client_id, scope, exp)) = row {
+            tx.execute("DELETE FROM refresh_tokens WHERE token_hash = ?1", [hash])
+                .map_err(db)?;
+            if exp > now {
+                tx.execute(
+                    "INSERT OR REPLACE INTO refresh_retired (token_hash, client_id, retired_at)
+                     VALUES (?1, ?2, ?3)",
+                    params![hash, &client_id, now],
+                )
+                .map_err(db)?;
+                RefreshOutcome::Valid(RefreshGrant { client_id, scope })
+            } else {
+                RefreshOutcome::Invalid
+            }
+        } else {
+            let retired_client: Option<String> = tx
+                .query_row(
+                    "SELECT client_id FROM refresh_retired WHERE token_hash = ?1",
+                    [hash],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db)?;
+            if let Some(client_id) = retired_client {
+                tx.execute(
+                    "DELETE FROM refresh_tokens WHERE client_id = ?1",
+                    [&client_id],
+                )
+                .map_err(db)?;
+                tx.execute(
+                    "DELETE FROM refresh_retired WHERE client_id = ?1",
+                    [&client_id],
+                )
+                .map_err(db)?;
+                RefreshOutcome::ReuseRevoked { client_id }
+            } else {
+                RefreshOutcome::Invalid
+            }
+        };
         tx.commit().map_err(db)?;
-        Ok(row
-            .filter(|(_, _, exp)| *exp > now)
-            .map(|(client_id, scope, _)| RefreshGrant { client_id, scope }))
+        Ok(outcome)
     }
 }
 
@@ -212,5 +272,37 @@ mod tests {
         assert!(s.client("c0").unwrap().is_some());
         assert!(s.client("c1").unwrap().is_none());
         assert!(s.client("c10000").unwrap().is_some());
+    }
+
+    #[test]
+    fn refresh_reuse_revokes_the_clients_live_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("o.db")).unwrap();
+        s.put_refresh("hash-a", "client-1", "mail:read", 10_000)
+            .unwrap();
+        match s.take_refresh("hash-a", 1_000).unwrap() {
+            RefreshOutcome::Valid(g) => {
+                assert_eq!(g.client_id, "client-1");
+                assert_eq!(g.scope, "mail:read");
+            }
+            other => panic!("expected Valid, got {other:?}"),
+        }
+        // Rotated replacement still live for this client.
+        s.put_refresh("hash-b", "client-1", "mail:read", 10_000)
+            .unwrap();
+        s.put_refresh("hash-other", "client-2", "mail:read", 10_000)
+            .unwrap();
+        match s.take_refresh("hash-a", 1_001).unwrap() {
+            RefreshOutcome::ReuseRevoked { client_id } => assert_eq!(client_id, "client-1"),
+            other => panic!("expected ReuseRevoked, got {other:?}"),
+        }
+        assert!(matches!(
+            s.take_refresh("hash-b", 1_002).unwrap(),
+            RefreshOutcome::Invalid
+        ));
+        assert!(matches!(
+            s.take_refresh("hash-other", 1_002).unwrap(),
+            RefreshOutcome::Valid(_)
+        ));
     }
 }

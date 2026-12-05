@@ -219,6 +219,7 @@ pub fn locate(bs: &BodyStructure<'_>, index: u32) -> Option<Located> {
             .unwrap_or_else(|| "application/octet-stream".into()),
         size: 0,
         inline: part.is_inline(),
+        content_id: part.content_id().map(clean_line).filter(|c| !c.is_empty()),
     };
     Some(Located {
         section: leaf.section.clone(),

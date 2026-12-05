@@ -40,7 +40,7 @@ pub struct Check {
 }
 
 impl Check {
-    fn ok(name: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn ok(name: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             status: Status::Ok,
@@ -48,7 +48,11 @@ impl Check {
             hint: None,
         }
     }
-    fn warn(name: impl Into<String>, message: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub(crate) fn warn(
+        name: impl Into<String>,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             status: Status::Warn,
@@ -56,7 +60,11 @@ impl Check {
             hint: Some(hint.into()),
         }
     }
-    fn fail(name: impl Into<String>, message: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub(crate) fn fail(
+        name: impl Into<String>,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             status: Status::Fail,
@@ -380,7 +388,10 @@ pub fn run(args: DoctorArgs) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let secrets = openmail_security::EnvKeyringSecretSource::new();
-    let checks = runtime.block_on(run_checks(&file, &secrets, Arc::new(NetProber)));
+    let mut checks = runtime.block_on(run_checks(&file, &secrets, Arc::new(NetProber)));
+    checks.push(runtime.block_on(crate::attach_wiring::doctor_check(
+        crate::brief_cmd::state_dir().as_deref(),
+    )));
     // CLI output channel, not library logging.
     #[allow(clippy::print_stdout)]
     {

@@ -2,13 +2,14 @@
 //! (`tools_send`). Require `permissions.drafts` on a writable account.
 use openmail_core::config::AccountConfig;
 use openmail_core::ids::{AccountId, MessageRef};
-use openmail_core::model::{Address, DraftInput};
+use openmail_core::model::{Address, DraftAttachment, DraftInput};
 use openmail_core::{Error, ErrorCode};
 use openmail_security::Action;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, tool, tool_router};
 
+use crate::attach_support::{draft_from_parts, to_draft_attachments};
 use crate::backend::FullBackend;
 use crate::error::ToolError;
 use crate::input::MessageRefInput;
@@ -34,6 +35,7 @@ struct DraftFields {
     text: Option<String>,
     html: Option<String>,
     in_reply_to: Option<String>,
+    attachments: Vec<DraftAttachment>,
 }
 
 fn invalid_subject(subject: &str) -> bool {
@@ -82,6 +84,7 @@ fn build_draft(account: &AccountId, f: DraftFields) -> Result<DraftInput, ToolEr
         text: f.text,
         html: f.html,
         in_reply_to,
+        attachments: f.attachments,
     })
 }
 
@@ -127,6 +130,8 @@ impl<B: FullBackend> OpenMailServer<B> {
             &[Action::Draft]
         };
         let cfg = self.authorized_all(&p, &id, actions)?;
+        let attachments =
+            to_draft_attachments(self.resolve_refs(&id, input.attachments.unwrap_or_default())?);
         let draft = build_draft(
             &id,
             DraftFields {
@@ -137,6 +142,7 @@ impl<B: FullBackend> OpenMailServer<B> {
                 text: input.text,
                 html: input.html,
                 in_reply_to: input.in_reply_to,
+                attachments,
             },
         )?;
         let r = self.run(cfg, self.backend.create_draft(&id, draft)).await?;
@@ -172,6 +178,13 @@ impl<B: FullBackend> OpenMailServer<B> {
             &[Action::Draft]
         };
         let cfg = self.authorized_all(&p, &r.account, actions)?;
+        self.ensure_in_drafts(cfg, &r).await?;
+        // Omitted `attachments` keeps what the draft already holds (replacing a draft rebuilds the
+        // whole message, so the parts must be carried over explicitly or they would vanish).
+        let attachments = match input.attachments {
+            Some(refs) => to_draft_attachments(self.resolve_refs(&r.account, refs)?),
+            None => self.existing_draft_parts(cfg, &r).await?,
+        };
         let draft = build_draft(
             &r.account,
             DraftFields {
@@ -182,9 +195,9 @@ impl<B: FullBackend> OpenMailServer<B> {
                 text: input.text,
                 html: input.html,
                 in_reply_to: input.in_reply_to,
+                attachments,
             },
         )?;
-        self.ensure_in_drafts(cfg, &r).await?;
         let new_ref = self.run(cfg, self.backend.update_draft(&r, draft)).await?;
         Ok(Json(DraftOut {
             ok: true,
@@ -256,6 +269,9 @@ impl<B: FullBackend> OpenMailServer<B> {
             ));
         }
         let subject = reply_subject(&source.summary.subject.0);
+        let attachments = to_draft_attachments(
+            self.resolve_refs(&r.account, input.attachments.unwrap_or_default())?,
+        );
         let draft = DraftInput {
             to: to.clone(),
             cc: Vec::new(),
@@ -264,6 +280,7 @@ impl<B: FullBackend> OpenMailServer<B> {
             text: Some(input.text),
             html: None,
             in_reply_to: Some(r.clone()),
+            attachments,
         };
         let new_ref = self
             .run(cfg, self.backend.create_draft(&r.account, draft))
@@ -304,6 +321,23 @@ fn reply_recipients(
 }
 
 impl<B: FullBackend> OpenMailServer<B> {
+    /// The files a draft currently holds, read back so an update can re-store them unchanged.
+    /// A failure to read one is an error: dropping it silently would lose the user's file.
+    async fn existing_draft_parts(
+        &self,
+        cfg: &AccountConfig,
+        r: &MessageRef,
+    ) -> Result<Vec<DraftAttachment>, ToolError> {
+        // Headers only (max_body 0): the attachment list does not depend on the body cap.
+        let msg = self.run(cfg, self.backend.get_message(r, 0)).await?;
+        if msg.attachments.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(draft_from_parts(
+            self.load_message_parts(cfg, r, &msg.attachments).await?,
+        ))
+    }
+
     /// Draft tools must not become a general-purpose message mutator: the reference has to point
     /// into the account's Drafts folder (configured name, else the server's `\Drafts` role).
     pub(crate) async fn ensure_in_drafts(
