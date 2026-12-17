@@ -112,6 +112,15 @@ impl Outgoing for Double {
         self.queue.lock().unwrap().retain(|(k, _)| k != key);
         Ok(())
     }
+    fn owed_sent_copy_keys(&self, _: &AccountId) -> openmail_core::Result<Vec<String>> {
+        Ok(self
+            .queue
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect())
+    }
 }
 
 fn send_args() -> Value {
@@ -190,4 +199,57 @@ async fn failed_sent_copy_is_queued_and_finished_on_the_next_call_without_resend
     // Call 2 finished the owed copy without touching SMTP or needing a second approval. Calls 1
     // and 3 reached the outbox; it delivered the first and answered AlreadyAccepted to the third.
     assert_eq!(out.submissions.load(Ordering::SeqCst), 2);
+}
+
+/// Reconciliation: a message SMTP accepted whose send is never repeated must still reach Sent
+/// (previously it stayed in the queue until the TTL deleted it, leaving Sent history short).
+#[tokio::test]
+async fn abandoned_owed_sent_copy_is_stored_by_the_next_send_on_the_account() {
+    let backend = FakeBackend::default();
+    let copies = Arc::clone(&backend.sent_copies);
+    let out = Arc::new(Double::default());
+    out.queue.lock().unwrap().push((
+        "abandoned-key".into(),
+        b"Message-ID: <old@work.example>\r\n\r\nold".to_vec(),
+    ));
+    let p = Principal::new(
+        "agent",
+        [AccountId::new("work").unwrap()],
+        [Action::Send, Action::Draft],
+    );
+    let (server_io, client_io) = tokio::io::duplex(1024 * 1024);
+    let server = build_server_with(
+        Arc::new(Config::from_toml(CONFIG).unwrap()),
+        backend,
+        p,
+        RateLimits::default(),
+    )
+    .with_outgoing(Arc::clone(&out) as Arc<dyn Outgoing>);
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let c = ().serve(client_io).await.unwrap();
+    let Value::Object(m) = send_args() else {
+        unreachable!()
+    };
+    let r = c
+        .call_tool(CallToolRequestParams::new("mail_send_approved").with_arguments(m))
+        .await
+        .unwrap();
+    assert_eq!(r.structured_content.unwrap()["sent_copy"], "saved");
+
+    let stored = copies.lock().unwrap().clone();
+    assert_eq!(
+        stored.len(),
+        2,
+        "the abandoned copy and the new one are both in Sent"
+    );
+    assert!(
+        stored[0].ends_with(b"old"),
+        "owed copy is stored first, byte-identical"
+    );
+    assert_eq!(stored[1], WIRE.to_vec());
+    assert!(out.queue.lock().unwrap().is_empty(), "nothing left owed");
 }

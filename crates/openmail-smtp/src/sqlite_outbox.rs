@@ -138,6 +138,23 @@ impl SqliteOutbox {
         .map_err(internal)
     }
 
+    /// Keys of every Sent copy still owed for this account, oldest first. Without this a copy
+    /// whose send was never retried under the same key would sit here until the TTL deleted it.
+    pub fn owed_sent_copy_keys(&self, account: &AccountId) -> Result<Vec<String>> {
+        let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT idempotency_key FROM sent_copy_queue WHERE account = ?1 ORDER BY created_unix, idempotency_key",
+            )
+            .map_err(internal)?;
+        let keys = stmt
+            .query_map(params![account.as_str()], |r| r.get::<_, String>(0))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(internal)?;
+        Ok(keys)
+    }
+
     pub fn clear_sent_copy(&self, account: &AccountId, key: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| internal("poisoned lock"))?;
         conn.execute(
@@ -483,6 +500,22 @@ mod tests {
             panic!("must not restart")
         };
         assert_eq!(r.state, OutboxState::Uncertain);
+    }
+
+    #[test]
+    fn owed_sent_copy_keys_are_per_account_and_shrink_when_cleared() {
+        let store = SqliteOutbox::open_in_memory().unwrap();
+        let a = AccountId::new("a").unwrap();
+        let b = AccountId::new("b").unwrap();
+        store.queue_sent_copy(&a, "k1", b"one").unwrap();
+        store.queue_sent_copy(&a, "k2", b"two").unwrap();
+        store.queue_sent_copy(&b, "k3", b"three").unwrap();
+        let mut keys = store.owed_sent_copy_keys(&a).unwrap();
+        keys.sort();
+        assert_eq!(keys, ["k1", "k2"]);
+        store.clear_sent_copy(&a, "k1").unwrap();
+        assert_eq!(store.owed_sent_copy_keys(&a).unwrap(), ["k2"]);
+        assert_eq!(store.owed_sent_copy_keys(&b).unwrap(), ["k3"]);
     }
 
     #[tokio::test]

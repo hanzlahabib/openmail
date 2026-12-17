@@ -502,6 +502,9 @@ impl<B: FullBackend> OpenMailServer<B> {
                 attachment_count: request.attachments.len(),
             }));
         }
+        // Earlier accepted messages whose Sent copy is still owed are stored first, so the Sent
+        // folder converges on everything SMTP accepted. Best effort: never blocks this send.
+        self.drain_owed_sent_copies(outgoing, cfg, &key).await;
         let proof = match ApprovalProof::obtain(&recorder, &who, &cfg.id, &request, approval) {
             Ok(proof) => proof,
             Err(e) => {

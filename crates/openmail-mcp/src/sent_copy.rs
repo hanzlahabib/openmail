@@ -53,6 +53,30 @@ impl<B: FullBackend> OpenMailServer<B> {
         }
     }
 
+    /// Finishes every Sent copy still owed for this account except `skip_key`. A copy is only
+    /// otherwise retried when the very same send is repeated, so an abandoned one would leave
+    /// Sent history incomplete until the queue's TTL dropped it. Stops at the first failure
+    /// (the folder is likely still unavailable). Returns how many copies were stored.
+    pub(crate) async fn drain_owed_sent_copies(
+        &self,
+        outgoing: &dyn Outgoing,
+        cfg: &AccountConfig,
+        skip_key: &str,
+    ) -> usize {
+        let Ok(keys) = outgoing.owed_sent_copy_keys(&cfg.id) else {
+            return 0;
+        };
+        let mut saved = 0;
+        for key in keys.iter().filter(|k| k.as_str() != skip_key) {
+            match self.retry_owed_sent_copy(outgoing, cfg, key).await {
+                SentCopy::Saved => saved += 1,
+                SentCopy::NotNeeded => {}
+                SentCopy::RetryQueued | SentCopy::Failed => break,
+            }
+        }
+        saved
+    }
+
     /// An earlier call already got SMTP acceptance; finish a Sent copy that was left owed.
     pub(crate) async fn retry_owed_sent_copy(
         &self,
