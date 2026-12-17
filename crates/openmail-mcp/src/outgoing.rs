@@ -49,6 +49,10 @@ pub trait Outgoing: Send + Sync + std::fmt::Debug + 'static {
     fn clear_sent_copy(&self, _account: &AccountId, _key: &str) -> Result<()> {
         Ok(())
     }
+    /// Keys of all Sent copies still owed for the account (oldest first).
+    fn owed_sent_copy_keys(&self, _account: &AccountId) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Production [`Outgoing`]: the real SMTP client, the security crate's approval verifier and a
@@ -113,6 +117,10 @@ where
 
     fn clear_sent_copy(&self, account: &AccountId, key: &str) -> Result<()> {
         self.smtp.outbox().clear_sent_copy(account, key)
+    }
+
+    fn owed_sent_copy_keys(&self, account: &AccountId) -> Result<Vec<String>> {
+        self.smtp.outbox().owed_sent_copy_keys(account)
     }
 }
 
