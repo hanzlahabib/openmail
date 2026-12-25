@@ -207,6 +207,9 @@ impl Outgoing for TestOutgoing {
         p.push((id.clone(), principal.to_owned(), d.clone()));
         Ok(id)
     }
+    fn preflight(&self, _: &AccountConfig, _: &SendRequest) -> openmail_core::Result<()> {
+        Ok(())
+    }
     fn send<'a>(
         &'a self,
         _account: &'a AccountConfig,

@@ -28,6 +28,7 @@ use openmail_remote::tls::server_config_from_files;
 use openmail_security::{Action, EnvKeyringSecretSource};
 use url::Url;
 
+use crate::attach_wiring::AttachSettings;
 use crate::brief_cmd::{self, BriefsPaths};
 use crate::cli::{ServeArgs, Transport};
 
@@ -274,7 +275,10 @@ impl ServeBackend for LiveBackend {
             .build()
             .context("starting async runtime")?;
         let secrets = Arc::new(EnvKeyringSecretSource::new());
-        let backend = ImapBackend::new(config.accounts.clone(), config.limits.clone(), secrets)?;
+        let attach_settings = AttachSettings::from_env()?;
+        let smtp_limits = crate::send_wiring::smtp_limits(&attach_settings);
+        let backend = ImapBackend::new(config.accounts.clone(), config.limits.clone(), secrets)?
+            .with_draft_limits(smtp_limits.clone());
         let metrics = Arc::new(Metrics::new());
         backend
             .pool()
@@ -283,10 +287,15 @@ impl ServeBackend for LiveBackend {
             .with_observer(Observer::recording(Arc::clone(&metrics)));
         runtime.block_on(async {
             let (server, scheduler) = brief_cmd::attach(server, config, &self.briefs)?;
-            let server = crate::send_wiring::attach(server, config, &self.briefs)?;
+            let server = crate::send_wiring::attach(server, config, &self.briefs, smtp_limits)?;
             // No HTTP route exists over stdio, so no upload links are advertised.
-            let (server, attachments) =
-                crate::attach_wiring::attach(server, config, &self.briefs, false)?;
+            let (server, attachments) = crate::attach_wiring::attach(
+                server,
+                config,
+                &self.briefs,
+                &attach_settings,
+                false,
+            )?;
             let gc = attachments.map(|w| crate::attach_wiring::spawn_gc(w.service));
             // stdout is the JSON-RPC channel; the library never prints to it.
             let served = serve_stdio(server).await.context("serving MCP over stdio");
@@ -562,7 +571,10 @@ async fn serve_https(
     };
 
     let secrets = Arc::new(EnvKeyringSecretSource::new());
-    let backend = ImapBackend::new(config.accounts.clone(), config.limits.clone(), secrets)?;
+    let attach_settings = AttachSettings::from_env()?;
+    let smtp_limits = crate::send_wiring::smtp_limits(&attach_settings);
+    let backend = ImapBackend::new(config.accounts.clone(), config.limits.clone(), secrets)?
+        .with_draft_limits(smtp_limits.clone());
     let metrics = Arc::new(Metrics::new());
     backend
         .pool()
@@ -577,8 +589,9 @@ async fn serve_https(
     )
     .with_observer(Observer::recording(Arc::clone(&metrics)));
     let (server, scheduler) = brief_cmd::attach(server, config, briefs)?;
-    let server = crate::send_wiring::attach(server, config, briefs)?;
-    let (server, attachments) = crate::attach_wiring::attach(server, config, briefs, true)?;
+    let server = crate::send_wiring::attach(server, config, briefs, smtp_limits)?;
+    let (server, attachments) =
+        crate::attach_wiring::attach(server, config, briefs, &attach_settings, true)?;
     let mcp_config = StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts(
         bind,
         &base,

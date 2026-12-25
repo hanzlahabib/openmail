@@ -24,6 +24,7 @@ use openmail_attach::{
 use openmail_core::config::Config;
 use openmail_imap::ImapBackend;
 use openmail_mcp::OpenMailServer;
+use openmail_smtp::request::MAX_ATTACHMENTS_PER_MESSAGE;
 use tokio::task::JoinHandle;
 use url::{Host, Url};
 
@@ -114,6 +115,9 @@ impl AttachSettings {
             limits.max_attachment_bytes = v;
         }
         if let Some(v) = number(&get, ENV_MAX_COUNT)? {
+            if v > MAX_ATTACHMENTS_PER_MESSAGE {
+                bail!("{ENV_MAX_COUNT} must be at most {MAX_ATTACHMENTS_PER_MESSAGE}");
+            }
             limits.max_attachments_per_message = v;
         }
         if let Some(v) = number(&get, ENV_MAX_TOTAL_BYTES)? {
@@ -344,9 +348,9 @@ pub fn attach(
     server: OpenMailServer<ImapBackend>,
     config: &Config,
     paths: &BriefsPaths,
+    settings: &AttachSettings,
     advertise_upload_links: bool,
 ) -> Result<(OpenMailServer<ImapBackend>, Option<Wired>)> {
-    let settings = AttachSettings::from_env()?;
     if !settings.enabled {
         tracing::info!("attachments disabled ({ENV_ENABLED}=off)");
         return Ok((server, None));
@@ -358,7 +362,7 @@ pub fn attach(
         tracing::warn!("attachments disabled: no state directory (set OPENMAIL_STATE_DIR)");
         return Ok((server, None));
     };
-    let service = open_service(state_dir, &settings)?;
+    let service = open_service(state_dir, settings)?;
     tracing::info!("attachments enabled: {}", settings.summary());
     let upload_base = settings
         .public_url
@@ -517,6 +521,7 @@ mod tests {
         for (pairs, var) in [
             (vec![(ENV_MAX_BYTES, "ten")], ENV_MAX_BYTES),
             (vec![(ENV_MAX_COUNT, "0")], ENV_MAX_COUNT),
+            (vec![(ENV_MAX_COUNT, "26")], ENV_MAX_COUNT),
             (vec![(ENV_RETENTION_HOURS, "-1")], ENV_RETENTION_HOURS),
             (vec![(ENV_ALLOW_EXECUTABLES, "yes")], ENV_ALLOW_EXECUTABLES),
             (vec![(ENV_CLAMD, "localhost:3310")], ENV_CLAMD),

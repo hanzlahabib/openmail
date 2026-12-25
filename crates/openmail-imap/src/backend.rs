@@ -11,6 +11,7 @@ use openmail_core::model::{
     SearchQuery, Untrusted,
 };
 use openmail_core::{Error, ErrorCode, Result};
+use openmail_smtp::SmtpLimits;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 
 use crate::conn::ImapSession;
@@ -37,6 +38,7 @@ const MAX_HEURISTIC_MATCHES: usize = 50;
 pub struct ImapBackend {
     pool: Pool,
     limits: Limits,
+    draft_limits: SmtpLimits,
 }
 
 fn invalid(m: &str) -> Error {
@@ -71,7 +73,20 @@ impl ImapBackend {
         Ok(Self {
             pool: Pool::new(accounts, &limits, secrets, connector),
             limits,
+            draft_limits: SmtpLimits::default(),
         })
+    }
+
+    /// Size limits for messages stored as drafts. Pass what the SMTP client uses, so a draft the
+    /// server accepts is also one it can send.
+    #[must_use]
+    pub fn with_draft_limits(mut self, limits: SmtpLimits) -> Self {
+        self.draft_limits = limits;
+        self
+    }
+
+    pub(crate) fn draft_limits(&self) -> &SmtpLimits {
+        &self.draft_limits
     }
 
     pub fn pool(&self) -> &Pool {

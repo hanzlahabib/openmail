@@ -18,6 +18,8 @@ No release has been published yet; everything below is unreleased work in progre
 
 ### Fixed
 - Updating a draft through OpenMail no longer silently drops attachments it already held.
+- Configured attachment limits (`OPENMAIL_ATTACH_MAX_*`) now also apply to the SMTP client and drafts, which kept built-in defaults; `OPENMAIL_ATTACH_MAX_COUNT` above the hard ceiling of 25 is a startup error.
+- A message that is too large or otherwise unsendable is refused before the owner's single-use approval is requested or consumed.
 - Attachments are always base64-encoded; ASCII text parts (CSV) could previously lose a trailing newline in transit.
 
 ### Security

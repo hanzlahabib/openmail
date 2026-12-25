@@ -518,6 +518,9 @@ async fn oversized_encoded_message_is_rejected_before_any_outbox_record() {
         vec![7u8; 9_000],
     ));
     // 9 000 raw bytes pass the raw cap but expand past 10 000 once base64-encoded.
+    let early = c.preflight(&acct, &r).unwrap_err();
+    assert_eq!(early.code(), ErrorCode::MessageTooLarge);
+    c.preflight(&acct, &request("k-small")).unwrap();
     let err = send(&c, &acct, r).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::MessageTooLarge);
     assert!(c.outbox().get(&acct.id, "k-big").await.unwrap().is_none());

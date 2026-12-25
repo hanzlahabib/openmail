@@ -1,8 +1,8 @@
 # Test evidence
 
-All numbers are from `cargo test --workspace --offline --no-fail-fast` on branch
-`feat/outgoing-attachments` at the commit that carries this file: **646 passed, 0 failed**;
-`cargo clippy --workspace --tests` and `cargo fmt --check` report nothing. Docker was available, so
+All numbers are from `cargo test --workspace --locked --no-fail-fast` on branch
+`feat/outgoing-attachments` at the commit that carries this file: **652 passed, 0 failed**;
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` report nothing. Docker was available, so
 the GreenMail-backed suites ran (they are skipped loudly without docker; `OPENMAIL_REQUIRE_DOCKER=1`
 makes them fail instead).
 
@@ -60,10 +60,10 @@ path to send without owner approval and no cross-account access.
 | `openmail-attach` | 23 unit (filename, content policy incl. zip internals, clamd protocol against a fake daemon, blob store) + 25 integration (`service.rs`: lifecycle, IDOR, quotas, expiry sliding, tamper, scanner down/fail-closed/fail-open, upload sessions: single use, retry, lease, races, per-account cap, GC orphans, metrics) |
 | `openmail-smtp` | `mime_attachments.rs` 9 (hierarchy, inline, Unicode names, injection, hash binding, base64-always); `send_flows.rs` +2 (exact bytes delivered = Sent bytes, oversize rejected before the outbox) |
 | `openmail-security` | `pending_approvals.rs` +3 (manifest, tamper matrix, schema migration) |
-| `openmail-imap` | `attachments_greenmail.rs` 3 (real IMAP round trips) |
-| `openmail-mcp` | `attachment_tools.rs` 16, `sent_copy.rs` 1, plus updated `authz.rs`/`protocol.rs` (every new tool must have an authorization case) |
+| `openmail-imap` | `attachments_greenmail.rs` 4 (real IMAP round trips, configured draft size limits) |
+| `openmail-mcp` | `attachment_tools.rs` 17 (including: an unsendable message neither requests nor spends an approval), `sent_copy.rs` 1, plus updated `authz.rs`/`protocol.rs` (every new tool must have an authorization case) |
 | `openmail-remote` | `upload_e2e.rs` 9 (real socket) |
-| `openmail-cli` | `attachments_cli.rs` 7, `e2e_attachments.rs` 1, `e2e_claude_code.rs` 1, config parsing 6 |
+| `openmail-cli` | `attachments_cli.rs` 7, `e2e_attachments.rs` 1, `e2e_claude_code.rs` 1, config parsing 6, SMTP limit mapping 4 |
 
 ## Reliability matrix (§20)
 

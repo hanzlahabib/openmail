@@ -152,29 +152,23 @@ impl<O: OutboxStore, S: SecretSource> SmtpClient<O, S> {
         Ok(rec)
     }
 
-    pub async fn send(
+    /// Everything that can refuse `request` without contacting a server: limits, sender identity
+    /// and the exact encoded size. Callers run it before consuming a single-use approval, so a
+    /// message that could never be sent does not cost the owner that approval.
+    pub fn preflight(&self, account: &AccountConfig, request: &SendRequest) -> Result<()> {
+        self.render(account, request).map(drop)
+    }
+
+    /// Validates and renders `request` under a fresh Message-ID (returned alongside).
+    fn render(
         &self,
         account: &AccountConfig,
-        request: SendRequest,
-        proof: ApprovalProof,
-    ) -> Result<SendOutcome> {
-        let endpoint = account
-            .smtp
-            .as_ref()
-            .ok_or_else(|| coded(ErrorCode::ConfigInvalid, "account has no SMTP section"))?;
+        request: &SendRequest,
+    ) -> Result<(String, BuiltMessage)> {
         request.validate(&self.options.limits)?;
         validate_sender(&request.from, &account.email, &self.options.aliases)?;
-        let hash = request.content_hash();
-        if proof.account() != &account.id || proof.content_hash() != &hash {
-            return Err(coded(
-                ErrorCode::ApprovalInvalid,
-                "approval does not match the content being sent",
-            ));
-        }
-
         let message_id = generate_message_id(&account.email)?;
-        let built = build_message(&request, &message_id)?;
-        // Before the outbox row exists: an oversized message is a definite not-sent, free to fix.
+        let built = build_message(request, &message_id)?;
         if built.raw.len() > self.options.limits.max_encoded_bytes {
             return Err(coded(
                 ErrorCode::MessageTooLarge,
@@ -185,6 +179,29 @@ impl<O: OutboxStore, S: SecretSource> SmtpClient<O, S> {
                 ),
             ));
         }
+        Ok((message_id, built))
+    }
+
+    pub async fn send(
+        &self,
+        account: &AccountConfig,
+        request: SendRequest,
+        proof: ApprovalProof,
+    ) -> Result<SendOutcome> {
+        let endpoint = account
+            .smtp
+            .as_ref()
+            .ok_or_else(|| coded(ErrorCode::ConfigInvalid, "account has no SMTP section"))?;
+        // Before the outbox row exists: a refusal here is a definite not-sent, free to fix.
+        let (message_id, built) = self.render(account, &request)?;
+        let hash = request.content_hash();
+        if proof.account() != &account.id || proof.content_hash() != &hash {
+            return Err(coded(
+                ErrorCode::ApprovalInvalid,
+                "approval does not match the content being sent",
+            ));
+        }
+
         let attempt = NewAttempt {
             account: account.id.clone(),
             idempotency_key: request.idempotency_key.clone(),

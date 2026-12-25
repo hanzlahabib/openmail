@@ -22,7 +22,7 @@ use openmail_security::{
     Action, ApprovalIssuer, ApprovalVerifier, InMemoryApprovalStore, Principal, SystemClock,
 };
 use openmail_smtp::{
-    ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor,
+    ApprovalConsumer, ApprovalProof, SendOutcome, SendRequest, SendRequestDescriptor, SmtpLimits,
 };
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -72,6 +72,7 @@ fn sha(b: &[u8]) -> String {
 struct TestOutgoing {
     verifier: ApprovalVerifier<InMemoryApprovalStore, SystemClock>,
     issuer: ApprovalIssuer<InMemoryApprovalStore, SystemClock>,
+    limits: Mutex<SmtpLimits>,
     attempts: AtomicUsize,
     sent: Mutex<Vec<SendRequest>>,
     pending: Mutex<Vec<(String, String, SendRequestDescriptor)>>,
@@ -83,6 +84,7 @@ impl TestOutgoing {
         Arc::new(Self {
             verifier: ApprovalVerifier::new(Arc::clone(&store), SystemClock::new()),
             issuer: ApprovalIssuer::new(store, SystemClock::new()),
+            limits: Mutex::default(),
             attempts: AtomicUsize::new(0),
             sent: Mutex::default(),
             pending: Mutex::default(),
@@ -132,6 +134,9 @@ impl Outgoing for TestOutgoing {
         let id = format!("pending-{}", p.len() + 1);
         p.push((id.clone(), principal.to_owned(), d.clone()));
         Ok(id)
+    }
+    fn preflight(&self, _: &AccountConfig, r: &SendRequest) -> openmail_core::Result<()> {
+        r.validate(&self.limits.lock().unwrap())
     }
     fn send<'a>(
         &'a self,
@@ -393,6 +398,38 @@ async fn an_approval_for_one_file_does_not_authorize_a_different_file() {
     let mut genuine = compose(&a, true);
     genuine["approval_id"] = json!(token);
     ok(&call(&r.client, "mail_send_approved", genuine).await);
+    assert_eq!(r.out.attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_unsendable_message_neither_requests_nor_spends_an_approval() {
+    let r = rig().await;
+    let id = upload_pdf(&r.client, "work").await;
+    let set_cap = |max_attachment_bytes| {
+        *r.out.limits.lock().unwrap() = SmtpLimits {
+            max_attachment_bytes,
+            ..SmtpLimits::default()
+        };
+    };
+
+    // The SMTP side would refuse the file: the owner is not asked to approve it.
+    set_cap(PDF.len() - 1);
+    let refused = err(&call(&r.client, "mail_send_approved", compose(&id, true)).await);
+    assert_eq!(refused["code"], "LIMIT_EXCEEDED");
+    assert!(r.out.pending.lock().unwrap().is_empty());
+
+    // An approval granted earlier survives the refusal and still sends once the cap allows it.
+    set_cap(PDF.len());
+    let denied = err(&call(&r.client, "mail_send_approved", compose(&id, true)).await);
+    let mut approved = compose(&id, true);
+    approved["approval_id"] = json!(r.out.owner_grants(denied["request_id"].as_str().unwrap()));
+    set_cap(PDF.len() - 1);
+    let refused = err(&call(&r.client, "mail_send_approved", approved.clone()).await);
+    assert_eq!(refused["code"], "LIMIT_EXCEEDED");
+    assert_eq!(r.out.attempts.load(Ordering::SeqCst), 0);
+    set_cap(PDF.len());
+    let sent = ok(&call(&r.client, "mail_send_approved", approved).await);
+    assert_eq!(sent["sent"], true);
     assert_eq!(r.out.attempts.load(Ordering::SeqCst), 1);
 }
 

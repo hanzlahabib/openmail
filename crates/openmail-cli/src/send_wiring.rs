@@ -17,14 +17,33 @@ use openmail_security::{
     ApprovalMode, ApprovalVerifier, EnvKeyringSecretSource, PendingApprovals, PolicyConsumer,
     SendPolicyStore, SqliteApprovalStore, SystemClock,
 };
-use openmail_smtp::{SmtpClient, SmtpOptions, SqliteOutbox};
+use openmail_smtp::{SmtpClient, SmtpLimits, SmtpOptions, SqliteOutbox};
 
+use crate::attach_wiring::AttachSettings;
 use crate::brief_cmd::BriefsPaths;
 
 pub const ENV_MODE: &str = "OPENMAIL_SEND_APPROVAL";
 pub const ENV_DELEGATED_LIMIT: &str = "OPENMAIL_SEND_DELEGATED_DAILY_LIMIT";
 /// Upper bound accepted for the delegated daily cap (recipients per account per day).
 const MAX_DELEGATED_DAILY_LIMIT: u32 = 500;
+
+/// SMTP limits that agree with the attachment settings, so a file the server accepted for sending
+/// is not refused later. The encoded size is the binding ceiling (always larger than the raw
+/// total) and follows the operator's value both ways. The raw caps are only ever raised: tighter
+/// ones are already enforced by the attachment layer, which also covers forwarded files.
+pub fn smtp_limits(settings: &AttachSettings) -> SmtpLimits {
+    let defaults = SmtpLimits::default();
+    if !settings.enabled {
+        return defaults;
+    }
+    let l = &settings.limits;
+    SmtpLimits {
+        max_attachment_bytes: defaults.max_attachment_bytes.max(l.max_attachment_bytes),
+        max_total_bytes: defaults.max_total_bytes.max(l.max_encoded_message_bytes),
+        max_encoded_bytes: l.max_encoded_message_bytes,
+        ..defaults
+    }
+}
 
 fn can_send(config: &Config) -> bool {
     config
@@ -37,6 +56,7 @@ pub fn attach(
     server: OpenMailServer<ImapBackend>,
     config: &Config,
     paths: &BriefsPaths,
+    limits: SmtpLimits,
 ) -> Result<OpenMailServer<ImapBackend>> {
     if !can_send(config) {
         return Ok(server);
@@ -91,8 +111,74 @@ pub fn attach(
     let smtp = SmtpClient::new(
         outbox,
         EnvKeyringSecretSource::new(),
-        SmtpOptions::default(),
+        SmtpOptions {
+            limits,
+            ..SmtpOptions::default()
+        },
     );
     tracing::info!(mode = mode.as_str(), "sending enabled");
     Ok(server.with_outgoing(Arc::new(SmtpOutgoing::new(smtp, consumer, pending))))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::attach_wiring::{
+        ENV_ENABLED, ENV_MAX_BYTES, ENV_MAX_ENCODED_BYTES, ENV_MAX_TOTAL_BYTES,
+    };
+
+    const MIB: usize = 1024 * 1024;
+
+    fn limits(pairs: &[(&str, usize)], enabled: &str) -> SmtpLimits {
+        let settings = AttachSettings::from_lookup(&|k| {
+            if k == ENV_ENABLED {
+                return Some(enabled.to_owned());
+            }
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
+        .unwrap();
+        smtp_limits(&settings)
+    }
+
+    #[test]
+    fn default_settings_keep_the_default_smtp_limits() {
+        assert_eq!(limits(&[], "on"), SmtpLimits::default());
+    }
+
+    #[test]
+    fn raised_attachment_limits_reach_smtp() {
+        let l = limits(
+            &[
+                (ENV_MAX_BYTES, 30 * MIB),
+                (ENV_MAX_TOTAL_BYTES, 35 * MIB),
+                (ENV_MAX_ENCODED_BYTES, 50 * MIB),
+            ],
+            "on",
+        );
+        assert_eq!(l.max_attachment_bytes, 30 * MIB);
+        assert!(l.max_total_bytes >= 35 * MIB);
+        assert_eq!(l.max_encoded_bytes, 50 * MIB);
+    }
+
+    #[test]
+    fn lowering_tightens_the_encoded_ceiling_only() {
+        let l = limits(
+            &[(ENV_MAX_BYTES, MIB), (ENV_MAX_ENCODED_BYTES, 8 * MIB)],
+            "on",
+        );
+        let defaults = SmtpLimits::default();
+        assert_eq!(l.max_encoded_bytes, 8 * MIB);
+        assert_eq!(l.max_attachment_bytes, defaults.max_attachment_bytes);
+        assert_eq!(l.max_total_bytes, defaults.max_total_bytes);
+    }
+
+    #[test]
+    fn disabled_attachments_leave_smtp_untouched() {
+        let l = limits(&[(ENV_MAX_ENCODED_BYTES, 8 * MIB)], "off");
+        assert_eq!(l, SmtpLimits::default());
+    }
 }

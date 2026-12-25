@@ -9,13 +9,14 @@ mod harness;
 use futures::TryStreamExt;
 use harness::*;
 use mail_parser::MessageParser;
+use openmail_core::ErrorCode;
 use openmail_core::backend::{AttachmentSource, MailBackend, MailDrafts, SentFolder};
 use openmail_core::config::{AccountConfig, Limits, TlsMode};
 use openmail_core::ids::AccountId;
 use openmail_core::model::{Address, AttachmentMeta, DraftAttachment, DraftInput, PageRequest};
 use openmail_imap::ImapBackend;
 use openmail_smtp::builder::build_message;
-use openmail_smtp::{Attachment, SendRequest};
+use openmail_smtp::{Attachment, SendRequest, SmtpLimits};
 
 const PW: &str = "secret";
 const MAX: usize = 20 * 1024 * 1024;
@@ -314,4 +315,38 @@ async fn sent_copy_is_the_message_that_was_submitted_with_working_attachments() 
         "Bcc stays out of the Sent copy's headers"
     );
     assert!(String::from_utf8_lossy(&stored).contains("In-Reply-To: <orig@example.org>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_size_limits_follow_the_configured_smtp_limits() {
+    let Some(env) = env().await else { return };
+    let mut admin = env.gm.admin("alice", PW).await;
+    admin.create("Drafts").await.unwrap();
+    // One MiB over the built-in per-file default.
+    let big = blob(7, SmtpLimits::default().max_attachment_bytes + 1024 * 1024);
+    let draft = DraftInput {
+        to: vec![addr("pm@acme.example")],
+        subject: "Large file".into(),
+        text: Some("Attached.".into()),
+        attachments: vec![part("scan.bin", "application/octet-stream", &big)],
+        ..DraftInput::default()
+    };
+
+    let refused = backend(&env)
+        .create_draft(&id(), draft.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::LimitExceeded);
+
+    let raised = backend(&env).with_draft_limits(SmtpLimits {
+        max_attachment_bytes: big.len(),
+        ..SmtpLimits::default()
+    });
+    let r = raised.create_draft(&id(), draft).await.unwrap();
+    let m = raised.get_message(&r, 0).await.unwrap();
+    let stored = raised
+        .get_attachment(&r, m.attachments[0].index, big.len())
+        .await
+        .unwrap();
+    assert!(stored.bytes == big, "stored file differs from the original");
 }

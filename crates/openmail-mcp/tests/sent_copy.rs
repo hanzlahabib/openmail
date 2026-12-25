@@ -68,6 +68,9 @@ impl Outgoing for Double {
     ) -> openmail_core::Result<String> {
         Ok("pending-1".into())
     }
+    fn preflight(&self, _: &AccountConfig, _: &SendRequest) -> openmail_core::Result<()> {
+        Ok(())
+    }
     fn send<'a>(
         &'a self,
         _: &'a AccountConfig,

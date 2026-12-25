@@ -30,9 +30,11 @@ A bad value is a startup error that names the variable. Empty means unset.
 | `OPENMAIL_ATTACH_ALLOW_EXECUTABLES` / `_SCRIPTS` / `_OFFICE_MACROS` / `_SUSPICIOUS_PDF` / `_ENCRYPTED_ARCHIVES` | 0 | 1 allows that class |
 | `OPENMAIL_ATTACH_BLOCK_UNKNOWN_TYPES` | 0 | 1 blocks files whose type cannot be identified (plain text/CSV are still fine) |
 
-SMTP-side ceiling: the encoded-size limit in `SmtpLimits` is 25 MiB and is checked on the exact
-rendered bytes; it is not yet an environment variable (the attachment value above applies to the
-pre-check). Check your provider's real limit.
+These limits also reach the SMTP client and the draft builder: `OPENMAIL_ATTACH_MAX_ENCODED_BYTES` is
+the ceiling checked on the exact rendered bytes, before an owner approval is requested or consumed. If
+you raise `_MAX_BYTES` or `_MAX_TOTAL_BYTES`, raise it too (base64 adds about 37 %), and check your
+provider's real limit. Messages over 32 MiB encoded cannot be read back from IMAP, so a saved draft
+that large cannot be edited or sent through OpenMail.
 
 ### Scanning: the production default
 

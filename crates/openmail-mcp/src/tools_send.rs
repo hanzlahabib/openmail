@@ -502,6 +502,8 @@ impl<B: FullBackend> OpenMailServer<B> {
                 attachment_count: request.attachments.len(),
             }));
         }
+        // The approval works once: spend it (or ask the owner for one) only on a sendable message.
+        outgoing.preflight(cfg, &request)?;
         let proof = match ApprovalProof::obtain(&recorder, &who, &cfg.id, &request, approval) {
             Ok(proof) => proof,
             Err(e) => {

@@ -60,6 +60,7 @@ fn build_draft(
     draft: &DraftInput,
     (in_reply_to, references): (Option<String>, Vec<String>),
     message_id: &str,
+    limits: &SmtpLimits,
 ) -> Result<Vec<u8>> {
     let request = SendRequest {
         idempotency_key: DRAFT_KEY.into(),
@@ -90,7 +91,7 @@ fn build_draft(
         in_reply_to,
         references,
     };
-    request.validate(&SmtpLimits::default())?;
+    request.validate(limits)?;
     let built = build_message(&request, message_id)?;
     if draft.bcc.is_empty() {
         return Ok(built.raw);
@@ -247,7 +248,7 @@ impl MailDrafts for ImapBackend {
                 Some(r) => threading(&parent_headers(s, r).await?),
                 None => Default::default(),
             };
-            let raw = build_draft(&cfg, &draft, thread, &message_id)?;
+            let raw = build_draft(&cfg, &draft, thread, &message_id, self.draft_limits())?;
             append_and_locate(s, account, &folder, "(\\Draft)", &raw, &message_id).await
         })
     }
@@ -289,7 +290,7 @@ impl MailDrafts for ImapBackend {
                     )
                 }
             };
-            let raw = build_draft(&cfg, &draft, thread, &message_id)?;
+            let raw = build_draft(&cfg, &draft, thread, &message_id, self.draft_limits())?;
             let new_ref = append_and_locate(
                 s,
                 &reference.account,

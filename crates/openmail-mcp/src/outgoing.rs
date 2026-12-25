@@ -31,6 +31,10 @@ pub trait Outgoing: Send + Sync + std::fmt::Debug + 'static {
         principal: &str,
         descriptor: &SendRequestDescriptor,
     ) -> Result<String>;
+    /// Refuses a message that could never be submitted (limits, sender, encoded size). Runs before
+    /// the approval is consumed or requested. No default, so an implementation cannot skip it
+    /// unnoticed.
+    fn preflight(&self, account: &AccountConfig, request: &SendRequest) -> Result<()>;
     fn send<'a>(
         &'a self,
         account: &'a AccountConfig,
@@ -92,6 +96,10 @@ where
         descriptor: &SendRequestDescriptor,
     ) -> Result<String> {
         self.requests.request(principal, descriptor)
+    }
+
+    fn preflight(&self, account: &AccountConfig, request: &SendRequest) -> Result<()> {
+        self.smtp.preflight(account, request)
     }
 
     fn send<'a>(
